@@ -16,6 +16,12 @@ import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.Reader
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.io.OutputStreamWriter
 import java.io.Writer
 import java.util.zip.ZipInputStream
@@ -83,7 +89,7 @@ object Store {
             bis.reset()
             var input: InputStream = bis
             if (isZip) {
-                val z = ZipInputStream(bis)
+                val z = ZipInputStream(bis, Charsets.ISO_8859_1)
                 var e = z.nextEntry
                 while (e != null && !e.name.lowercase().endsWith(".fb2")) e = z.nextEntry
                 if (e == null) {
@@ -113,7 +119,7 @@ object Store {
 
     private fun parse(input: InputStream, w: Writer, coverOut: File): Pair<String, String> {
         val p = XmlPullParserFactory.newInstance().newPullParser()
-        p.setInput(input, null)
+        p.setInput(openReader(input))
         var title = ""
         var first = ""
         var last = ""
@@ -227,4 +233,35 @@ object Covers {
         cache.put(id, b)
         return b
     }
+}
+
+private fun openReader(input: InputStream): Reader {
+    val bis = BufferedInputStream(input, 65536)
+    bis.mark(65536)
+    val head = ByteArray(65536)
+    var n = 0
+    while (n < head.size) {
+        val r = bis.read(head, n, head.size - n)
+        if (r < 0) break
+        n += r
+    }
+    bis.reset()
+    var bom = 0
+    if (n >= 3 && head[0] == 0xEF.toByte() && head[1] == 0xBB.toByte() && head[2] == 0xBF.toByte()) bom = 3
+    val decl = String(head, 0, minOf(n, 200), Charsets.ISO_8859_1)
+    val m = Regex("encoding\\s*=\\s*[\"']([^\"']+)[\"']").find(decl)
+    var cs: Charset = try {
+        Charset.forName(m?.groupValues?.get(1) ?: "UTF-8")
+    } catch (e: Exception) {
+        Charsets.UTF_8
+    }
+    if (cs == Charsets.UTF_8) {
+        val dec = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val res = dec.decode(ByteBuffer.wrap(head, bom, n - bom), CharBuffer.allocate(n + 1), false)
+        if (res.isError) cs = Charset.forName("windows-1251")
+    }
+    if (bom > 0) bis.skip(bom.toLong())
+    return InputStreamReader(bis, cs)
 }
