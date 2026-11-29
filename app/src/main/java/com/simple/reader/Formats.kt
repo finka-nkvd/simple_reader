@@ -8,8 +8,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.io.Writer
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.util.zip.ZipInputStream
 
 object Formats {
     private val ws = Regex("\\s+")
@@ -70,30 +71,33 @@ object Formats {
         }
     }
 
-    private fun openZip(f: File): ZipFile = try {
-        ZipFile(f, Charsets.UTF_8)
-    } catch (e: Exception) {
-        ZipFile(f, Charsets.ISO_8859_1)
-    }
+    private fun zipIn(f: File) =
+        ZipInputStream(BufferedInputStream(FileInputStream(f), 65536), Charsets.ISO_8859_1)
+
+    // имена внутри архива читаем как ISO-8859-1 (не падает на любой кодировке),
+    // поэтому пути из epub приводим к такому же виду
+    private fun iso(s: String) = String(s.toByteArray(Charsets.UTF_8), Charsets.ISO_8859_1)
 
     private fun convertZip(f: File, w: Writer, cov: File): Pair<String, String> {
-        val zf = openZip(f)
-        try {
-            val names = HashSet<String>()
-            var fb2: ZipEntry? = null
-            val en = zf.entries()
-            while (en.hasMoreElements()) {
-                val e = en.nextElement()
-                names.add(e.name)
-                if (fb2 == null && e.name.lowercase().endsWith(".fb2")) fb2 = e
+        var container: ByteArray? = null
+        val opfs = HashMap<String, ByteArray>()
+        zipIn(f).use { z ->
+            var e = z.nextEntry
+            while (e != null) {
+                val nm = e.name
+                val low = nm.lowercase()
+                if (nm == "word/document.xml") return docx(z, w)
+                if (low.endsWith(".fb2")) return parseFb2(z, w, cov)
+                if (nm == "META-INF/container.xml") {
+                    container = z.readBytes()
+                } else if (low.endsWith(".opf")) {
+                    opfs[nm] = z.readBytes()
+                }
+                e = z.nextEntry
             }
-            if (names.contains("META-INF/container.xml")) return epub(zf, w, cov)
-            if (names.contains("word/document.xml")) return docx(zf, w)
-            if (fb2 != null) return zf.getInputStream(fb2).use { parseFb2(it, w, cov) }
-            throw IllegalArgumentException("неподдерживаемый архив")
-        } finally {
-            zf.close()
         }
+        val c = container ?: throw IllegalArgumentException("неподдерживаемый архив")
+        return epub(f, c, opfs, w, cov)
     }
 
     private fun txt(f: File, w: Writer): Pair<String, String> {
@@ -162,64 +166,62 @@ object Formats {
         return parts.joinToString("/")
     }
 
-    private fun epub(zf: ZipFile, w: Writer, cov: File): Pair<String, String> {
-        val cont = zf.getEntry("META-INF/container.xml") ?: throw IllegalArgumentException("нет container.xml")
+    private fun epub(
+        f: File, container: ByteArray, opfs: Map<String, ByteArray>, w: Writer, cov: File
+    ): Pair<String, String> {
         var opfPath = ""
-        zf.getInputStream(cont).use { ins ->
-            val p = xml(ins)
-            var ev = p.eventType
-            while (ev != XmlPullParser.END_DOCUMENT) {
-                if (ev == XmlPullParser.START_TAG && p.name.endsWith("rootfile") && opfPath.isEmpty()) {
-                    opfPath = p.getAttributeValue(null, "full-path") ?: ""
-                }
-                ev = p.next()
+        val cp0 = xml(ByteArrayInputStream(container))
+        var ev0 = cp0.eventType
+        while (ev0 != XmlPullParser.END_DOCUMENT) {
+            if (ev0 == XmlPullParser.START_TAG && cp0.name.endsWith("rootfile") && opfPath.isEmpty()) {
+                opfPath = cp0.getAttributeValue(null, "full-path") ?: ""
             }
+            ev0 = cp0.next()
         }
-        val opf = zf.getEntry(opfPath) ?: throw IllegalArgumentException("нет файла opf")
+        val opfBytes = opfs[iso(opfPath)] ?: opfs.values.firstOrNull()
+            ?: throw IllegalArgumentException("нет файла opf")
         val dir = opfPath.substringBeforeLast('/', "")
         val manifest = HashMap<String, Array<String>>()
         val spine = ArrayList<String>()
         var title = ""
         var author = ""
         var coverId = ""
-        zf.getInputStream(opf).use { ins ->
-            val p = xml(ins)
-            var cur = 0
-            val tb = StringBuilder()
-            var ev = p.eventType
-            while (ev != XmlPullParser.END_DOCUMENT) {
-                if (ev == XmlPullParser.START_TAG) {
-                    val nm = p.name
-                    if (nm == "item") {
-                        manifest[p.getAttributeValue(null, "id") ?: ""] = arrayOf(
-                            p.getAttributeValue(null, "href") ?: "",
-                            p.getAttributeValue(null, "properties") ?: ""
-                        )
-                    } else if (nm == "itemref") {
-                        spine.add(p.getAttributeValue(null, "idref") ?: "")
-                    } else if (nm == "meta" && p.getAttributeValue(null, "name") == "cover") {
-                        coverId = p.getAttributeValue(null, "content") ?: ""
-                    } else if ((nm == "dc:title" || nm == "title") && title.isEmpty()) {
-                        cur = 1
-                        tb.setLength(0)
-                    } else if ((nm == "dc:creator" || nm == "creator") && author.isEmpty()) {
-                        cur = 2
-                        tb.setLength(0)
-                    }
-                } else if (ev == XmlPullParser.TEXT) {
-                    if (cur != 0) tb.append(p.text)
-                } else if (ev == XmlPullParser.END_TAG) {
-                    val nm = p.name
-                    if (cur == 1 && (nm == "dc:title" || nm == "title")) {
-                        title = tb.toString().trim()
-                        cur = 0
-                    } else if (cur == 2 && (nm == "dc:creator" || nm == "creator")) {
-                        author = tb.toString().trim()
-                        cur = 0
-                    }
+        val p = xml(ByteArrayInputStream(opfBytes))
+        var cur = 0
+        val tb = StringBuilder()
+        var ev = p.eventType
+        while (ev != XmlPullParser.END_DOCUMENT) {
+            if (ev == XmlPullParser.START_TAG) {
+                val nm = p.name
+                if (nm == "item") {
+                    manifest[p.getAttributeValue(null, "id") ?: ""] = arrayOf(
+                        p.getAttributeValue(null, "href") ?: "",
+                        p.getAttributeValue(null, "properties") ?: ""
+                    )
+                } else if (nm == "itemref") {
+                    spine.add(p.getAttributeValue(null, "idref") ?: "")
+                } else if (nm == "meta" && p.getAttributeValue(null, "name") == "cover") {
+                    coverId = p.getAttributeValue(null, "content") ?: ""
+                } else if ((nm == "dc:title" || nm == "title") && title.isEmpty()) {
+                    cur = 1
+                    tb.setLength(0)
+                } else if ((nm == "dc:creator" || nm == "creator") && author.isEmpty()) {
+                    cur = 2
+                    tb.setLength(0)
                 }
-                ev = p.next()
+            } else if (ev == XmlPullParser.TEXT) {
+                if (cur != 0) tb.append(p.text)
+            } else if (ev == XmlPullParser.END_TAG) {
+                val nm = p.name
+                if (cur == 1 && (nm == "dc:title" || nm == "title")) {
+                    title = tb.toString().trim()
+                    cur = 0
+                } else if (cur == 2 && (nm == "dc:creator" || nm == "creator")) {
+                    author = tb.toString().trim()
+                    cur = 0
+                }
             }
+            ev = p.next()
         }
         var cp: String? = manifest[coverId]?.get(0)
         if (cp == null) {
@@ -230,59 +232,72 @@ object Formats {
                 }
             }
         }
-        if (cp != null) {
-            val e = zf.getEntry(resolve(dir, cp))
-            if (e != null) saveCoverBytes(zf.getInputStream(e).use { it.readBytes() }, cov)
-        }
+        val coverPath: String? = if (cp != null) iso(resolve(dir, cp)) else null
+        val order = ArrayList<String>()
         for (idref in spine) {
             val href = manifest[idref]?.get(0) ?: continue
-            val e = zf.getEntry(resolve(dir, href)) ?: continue
-            val t = zf.getInputStream(e).use { i -> openReader(i, true).use { it.readText() } }
-            extractHtml(t, w)
+            order.add(iso(resolve(dir, href)))
+        }
+        val want = order.toHashSet()
+        val texts = HashMap<String, String>()
+        var coverBytes: ByteArray? = null
+        zipIn(f).use { z ->
+            var e = z.nextEntry
+            while (e != null) {
+                val nm = e.name
+                if (nm in want) {
+                    val bytes = z.readBytes()
+                    texts[nm] = openReader(ByteArrayInputStream(bytes), true).use { it.readText() }
+                } else if (coverPath != null && nm == coverPath) {
+                    coverBytes = z.readBytes()
+                }
+                e = z.nextEntry
+            }
+        }
+        coverBytes?.let { saveCoverBytes(it, cov) }
+        for (nm in order) {
+            texts[nm]?.let { extractHtml(it, w) }
         }
         return Pair(title, author)
     }
 
-    private fun docx(zf: ZipFile, w: Writer): Pair<String, String> {
-        val e = zf.getEntry("word/document.xml") ?: throw IllegalArgumentException("нет document.xml")
-        zf.getInputStream(e).use { ins ->
-            val p = xml(ins)
-            val sb = StringBuilder()
-            var inT = false
-            var heading = false
-            var ev = p.eventType
-            while (ev != XmlPullParser.END_DOCUMENT) {
-                if (ev == XmlPullParser.START_TAG) {
-                    when (p.name) {
-                        "w:p" -> {
-                            sb.setLength(0)
-                            heading = false
-                        }
-                        "w:pStyle" -> {
-                            val v = (p.getAttributeValue(null, "w:val") ?: "").lowercase()
-                            if (v.startsWith("heading") || v == "title") heading = true
-                        }
-                        "w:t" -> inT = true
-                        "w:tab", "w:br" -> sb.append(' ')
+    private fun docx(z: InputStream, w: Writer): Pair<String, String> {
+        val p = xml(z)
+        val sb = StringBuilder()
+        var inT = false
+        var heading = false
+        var ev = p.eventType
+        while (ev != XmlPullParser.END_DOCUMENT) {
+            if (ev == XmlPullParser.START_TAG) {
+                when (p.name) {
+                    "w:p" -> {
+                        sb.setLength(0)
+                        heading = false
                     }
-                } else if (ev == XmlPullParser.TEXT) {
-                    if (inT) sb.append(p.text)
-                } else if (ev == XmlPullParser.END_TAG) {
-                    when (p.name) {
-                        "w:t" -> inT = false
-                        "w:p" -> {
-                            val t = ws.replace(sb, " ").trim()
-                            if (t.isNotEmpty()) {
-                                if (heading) w.write("#")
-                                w.write(t)
-                                w.write("\n")
-                            }
-                            sb.setLength(0)
+                    "w:pStyle" -> {
+                        val v = (p.getAttributeValue(null, "w:val") ?: "").lowercase()
+                        if (v.startsWith("heading") || v == "title") heading = true
+                    }
+                    "w:t" -> inT = true
+                    "w:tab", "w:br" -> sb.append(' ')
+                }
+            } else if (ev == XmlPullParser.TEXT) {
+                if (inT) sb.append(p.text)
+            } else if (ev == XmlPullParser.END_TAG) {
+                when (p.name) {
+                    "w:t" -> inT = false
+                    "w:p" -> {
+                        val t = ws.replace(sb, " ").trim()
+                        if (t.isNotEmpty()) {
+                            if (heading) w.write("#")
+                            w.write(t)
+                            w.write("\n")
                         }
+                        sb.setLength(0)
                     }
                 }
-                ev = p.next()
             }
+            ev = p.next()
         }
         return Pair("", "")
     }
