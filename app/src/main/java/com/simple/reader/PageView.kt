@@ -1,9 +1,12 @@
 package com.simple.reader
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
@@ -12,6 +15,7 @@ import android.util.LruCache
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import kotlin.math.abs
 
 class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
@@ -19,6 +23,8 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
     private class Seg(val lay: StaticLayout, val l0: Int, val l1: Int, val y: Float)
 
     var onCenterTap: (() -> Unit)? = null
+    var onTurn: (() -> Unit)? = null
+    var animEnabled = true
 
     private val n = lines.size
     private val d = resources.displayMetrics.density
@@ -28,9 +34,18 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
     private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val hPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val fPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bgPaint = Paint()
+    private val shadowW = 18 * d
+    private val shadowPaint = Paint().also {
+        it.shader = LinearGradient(0f, 0f, shadowW, 0f, 0x55000000, 0x00000000, Shader.TileMode.CLAMP)
+    }
     private val cache = LruCache<Int, StaticLayout>(40)
     private val history = ArrayList<Pos>()
     private var segs: List<Seg> = emptyList()
+    private var oldSegs: List<Seg> = emptyList()
+    private var anim: ValueAnimator? = null
+    private var animT = 1f
+    private var animDir = 0
     private var curP = 0
     private var curL = 0
     private var nextP = 0
@@ -50,7 +65,12 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
     private fun sp(v: Float) =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
+    fun bgColor() = bg
+
+    fun percent(): Int = if (n == 0) 0 else if (nextP >= n) 100 else curP * 100 / n
+
     fun setStyle(sizeSp: Float, dark: Boolean) {
+        finishAnim()
         val off = currentOffset()
         val p = curP
         paint.textSize = sp(sizeSp)
@@ -58,6 +78,7 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
         fPaint.textSize = sp(12f)
         val fg = Color.parseColor(if (dark) "#BDBDBD" else "#222222")
         bg = Color.parseColor(if (dark) "#121212" else "#FAF6EE")
+        bgPaint.color = bg
         paint.color = fg
         hPaint.color = fg
         fPaint.color = Color.parseColor(if (dark) "#777777" else "#999999")
@@ -89,6 +110,7 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
     }
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        finishAnim()
         if (n > 0 && segs.isNotEmpty()) {
             pendOff = currentOffset()
             pendP = curP
@@ -178,16 +200,49 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
         return Pos(p, l)
     }
 
+    private fun finishAnim() {
+        anim?.let { if (it.isRunning) it.end() }
+        animDir = 0
+        oldSegs = emptyList()
+    }
+
+    private fun startAnim(old: List<Seg>, dir: Int) {
+        if (!animEnabled || width == 0) {
+            invalidate()
+            return
+        }
+        oldSegs = old
+        animDir = dir
+        animT = 0f
+        val a = ValueAnimator.ofFloat(0f, 1f)
+        a.duration = 240
+        a.interpolator = DecelerateInterpolator()
+        a.addUpdateListener { v ->
+            animT = v.animatedValue as Float
+            if (animT >= 1f) {
+                animDir = 0
+                oldSegs = emptyList()
+            }
+            invalidate()
+        }
+        anim = a
+        a.start()
+    }
+
     fun next() {
         if (n == 0 || nextP >= n) return
+        finishAnim()
+        val old = segs
         history.add(Pos(curP, curL))
         if (history.size > 300) history.removeAt(0)
         layoutPage(nextP, nextL)
-        invalidate()
+        startAnim(old, 1)
+        onTurn?.invoke()
     }
 
     fun prev() {
         if (n == 0) return
+        finishAnim()
         val pos: Pos
         if (history.isNotEmpty()) {
             pos = history.removeAt(history.size - 1)
@@ -195,13 +250,14 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
             if (curP == 0 && curL == 0) return
             pos = backward(curP, curL)
         }
+        val old = segs
         layoutPage(pos.p, pos.l)
-        invalidate()
+        startAnim(old, -1)
+        onTurn?.invoke()
     }
 
-    override fun onDraw(c: Canvas) {
-        c.drawColor(bg)
-        for (s in segs) {
+    private fun drawSegs(c: Canvas, list: List<Seg>) {
+        for (s in list) {
             val top = s.lay.getLineTop(s.l0)
             c.save()
             c.translate(padX.toFloat(), padTop + s.y - top)
@@ -209,9 +265,37 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
             s.lay.draw(c)
             c.restore()
         }
+    }
+
+    override fun onDraw(c: Canvas) {
+        c.drawColor(bg)
+        if (animDir == 0) {
+            drawSegs(c, segs)
+        } else {
+            val w = width.toFloat()
+            val under: List<Seg>
+            val top: List<Seg>
+            val x: Float
+            if (animDir > 0) {
+                under = segs
+                top = oldSegs
+                x = -w * animT
+            } else {
+                under = oldSegs
+                top = segs
+                x = -w * (1f - animT)
+            }
+            drawSegs(c, under)
+            c.save()
+            c.translate(x, 0f)
+            c.drawRect(0f, 0f, w, height.toFloat(), bgPaint)
+            drawSegs(c, top)
+            c.translate(w, 0f)
+            c.drawRect(0f, 0f, shadowW, height.toFloat(), shadowPaint)
+            c.restore()
+        }
         if (n > 0) {
-            val pct = if (nextP >= n) 100 else curP * 100 / n
-            c.drawText("$pct%", (width - padX).toFloat(), height - 8 * d, fPaint)
+            c.drawText("${percent()}%", (width - padX).toFloat(), height - 8 * d, fPaint)
         }
     }
 
