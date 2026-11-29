@@ -142,10 +142,21 @@ class MainActivity : Activity() {
         Toast.makeText(this, "Добавляю…", Toast.LENGTH_SHORT).show()
         Thread {
             var ok = 0
-            for (u in uris) if (Store.import(this, u)) ok++
+            var err = ""
+            for (u in uris) {
+                val r = Store.import(this, u)
+                if (r == null) ok++ else err = r
+            }
             runOnUiThread {
                 refresh()
-                Toast.makeText(this, "Добавлено: $ok из ${uris.size}", Toast.LENGTH_LONG).show()
+                if (err.isEmpty()) {
+                    Toast.makeText(this, "Добавлено: $ok из ${uris.size}", Toast.LENGTH_LONG).show()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setMessage("Добавлено: $ok из ${uris.size}\nОшибка: $err")
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
             }
         }.start()
     }

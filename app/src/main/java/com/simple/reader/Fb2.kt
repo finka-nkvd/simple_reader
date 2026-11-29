@@ -72,11 +72,11 @@ object Store {
         return "Без названия"
     }
 
-    fun import(c: Context, uri: Uri): Boolean {
+    fun import(c: Context, uri: Uri): String? {
         val id = System.nanoTime().toString()
         val out = file(c, id)
         try {
-            val raw = c.contentResolver.openInputStream(uri) ?: return false
+            val raw = c.contentResolver.openInputStream(uri) ?: return "не удалось открыть файл"
             val bis = BufferedInputStream(raw, 65536)
             bis.mark(4)
             val isZip = bis.read() == 0x50 && bis.read() == 0x4B
@@ -88,7 +88,7 @@ object Store {
                 while (e != null && !e.name.lowercase().endsWith(".fb2")) e = z.nextEntry
                 if (e == null) {
                     bis.close()
-                    return false
+                    return "в архиве нет файла .fb2"
                 }
                 input = z
             }
@@ -103,11 +103,11 @@ object Store {
                 l.add(0, Book(id, title, meta.second))
                 save(c, l)
             }
-            return true
-        } catch (e: Exception) {
+            return null
+        } catch (e: Throwable) {
             out.delete()
             cover(c, id).delete()
-            return false
+            return e.javaClass.simpleName + ": " + e.message
         }
     }
 
