@@ -21,8 +21,10 @@ class ReaderActivity : Activity() {
     private lateinit var prefs: SharedPreferences
     private lateinit var id: String
     private lateinit var info: TextView
+    private lateinit var panel: LinearLayout
     private var size = 18f
     private var dark = false
+    private var warm = 0f
     private var animOn = true
     private var last = 0L
 
@@ -46,6 +48,32 @@ class ReaderActivity : Activity() {
         last = now
     }
 
+    private fun updateInfo() {
+        val pi = pv.pageInfo()
+        val pages = if (pi == null) "Считаю страницы…"
+        else "Страница ${pi[0]} из ${pi[1]} · осталось ${pi[1] - pi[0]}"
+        info.text = pages + "\nЭта книга: " + Ui.fmt(prefs.getLong("t_$id", 0)) +
+            "  •  Всего: " + Ui.fmt(prefs.getLong("t_all", 0))
+    }
+
+    private fun sliderRow(label: String, seek: SeekBar, extra: View?, d: Float): LinearLayout {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        val lbl = TextView(this)
+        lbl.text = label
+        lbl.textSize = 14f
+        lbl.setTextColor(Color.parseColor("#D0D0D5"))
+        lbl.minWidth = (72 * d).toInt()
+        lbl.setPadding((4 * d).toInt(), 0, (8 * d).toInt(), 0)
+        seek.progressTintList = ColorStateList.valueOf(Color.parseColor("#4C82D6"))
+        seek.thumbTintList = ColorStateList.valueOf(Color.parseColor("#4C82D6"))
+        row.addView(lbl)
+        row.addView(seek, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (extra != null) row.addView(extra)
+        return row
+    }
+
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         id = intent.getStringExtra("id") ?: run { finish(); return }
@@ -53,6 +81,7 @@ class ReaderActivity : Activity() {
         prefs = getSharedPreferences("r", 0)
         size = prefs.getFloat("size", 18f)
         dark = prefs.getBoolean("dark", false)
+        warm = prefs.getFloat("warm", 0f)
         animOn = prefs.getBoolean("anim", true)
         val lines = try {
             Store.file(this, id).readLines()
@@ -68,13 +97,19 @@ class ReaderActivity : Activity() {
         pv = PageView(this, lines)
         pv.keepScreenOn = true
         pv.animEnabled = animOn
-        pv.setStyle(size, dark)
+        pv.setStyle(size, dark, warm)
         pv.setPosition(prefs.getInt("p_$id", 0), prefs.getInt("o_$id", 0))
-        pv.onTurn = { tick() }
+        pv.onTurn = {
+            tick()
+            if (panel.visibility == View.VISIBLE) updateInfo()
+        }
+        pv.onCounted = {
+            if (panel.visibility == View.VISIBLE) updateInfo()
+        }
         Ui.bars(this, pv.bgColor(), dark)
         applyBright(prefs.getFloat("bright", -1f))
 
-        val panel = LinearLayout(this)
+        panel = LinearLayout(this)
         panel.orientation = LinearLayout.VERTICAL
         panel.setPadding((12 * d).toInt(), (12 * d).toInt(), (12 * d).toInt(), (14 * d).toInt())
         val bgd = GradientDrawable()
@@ -100,17 +135,21 @@ class ReaderActivity : Activity() {
         minus.setOnClickListener {
             size = (size - 1f).coerceAtLeast(12f)
             prefs.edit().putFloat("size", size).apply()
-            pv.setStyle(size, dark)
+            pv.setStyle(size, dark, warm)
+            updateInfo()
+            pv.ensureCount()
         }
         plus.setOnClickListener {
             size = (size + 1f).coerceAtMost(36f)
             prefs.edit().putFloat("size", size).apply()
-            pv.setStyle(size, dark)
+            pv.setStyle(size, dark, warm)
+            updateInfo()
+            pv.ensureCount()
         }
         theme.setOnClickListener {
             dark = !dark
             prefs.edit().putBoolean("dark", dark).apply()
-            pv.setStyle(size, dark)
+            pv.setColors(dark, warm)
             Ui.bars(this, pv.bgColor(), dark)
         }
         animChip.setOnClickListener {
@@ -121,20 +160,10 @@ class ReaderActivity : Activity() {
         }
         panel.addView(row1)
 
-        val row2 = LinearLayout(this)
-        row2.orientation = LinearLayout.HORIZONTAL
-        row2.gravity = Gravity.CENTER_VERTICAL
-        val lbl = TextView(this)
-        lbl.text = "Яркость"
-        lbl.textSize = 14f
-        lbl.setTextColor(Color.parseColor("#D0D0D5"))
-        lbl.setPadding(m, 0, m * 2, 0)
         val seek = SeekBar(this)
         seek.max = 99
         val b0 = prefs.getFloat("bright", -1f)
         seek.progress = if (b0 >= 0f) ((b0 * 100).toInt() - 1).coerceIn(0, 99) else 50
-        seek.progressTintList = ColorStateList.valueOf(acc)
-        seek.thumbTintList = ColorStateList.valueOf(acc)
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                 if (fromUser) {
@@ -152,16 +181,34 @@ class ReaderActivity : Activity() {
             applyBright(-1f)
             prefs.edit().putFloat("bright", -1f).apply()
         }
-        row2.addView(lbl)
-        row2.addView(seek, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row2.addView(auto)
         val lp2 = LinearLayout.LayoutParams(-1, -2)
         lp2.topMargin = (10 * d).toInt()
-        panel.addView(row2, lp2)
+        panel.addView(sliderRow("Яркость", seek, auto, d), lp2)
+
+        val wseek = SeekBar(this)
+        wseek.max = 100
+        wseek.progress = (warm * 100).toInt()
+        wseek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    warm = p / 100f
+                    pv.setColors(dark, warm)
+                    Ui.bars(this@ReaderActivity, pv.bgColor(), dark)
+                    prefs.edit().putFloat("warm", warm).apply()
+                }
+            }
+
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        val lp4 = LinearLayout.LayoutParams(-1, -2)
+        lp4.topMargin = (4 * d).toInt()
+        panel.addView(sliderRow("Тепло", wseek, null, d), lp4)
 
         info = TextView(this)
         info.textSize = 13f
         info.setTextColor(Color.parseColor("#B0B0B5"))
+        info.setLineSpacing(0f, 1.2f)
         info.setPadding(m, 0, m, 0)
         val lp3 = LinearLayout.LayoutParams(-1, -2)
         lp3.topMargin = (12 * d).toInt()
@@ -170,8 +217,8 @@ class ReaderActivity : Activity() {
         pv.onCenterTap = {
             if (panel.visibility == View.GONE) {
                 tick()
-                info.text = "Эта книга: " + Ui.fmt(prefs.getLong("t_$id", 0)) +
-                    "  •  Всего: " + Ui.fmt(prefs.getLong("t_all", 0))
+                updateInfo()
+                pv.ensureCount()
                 panel.visibility = View.VISIBLE
             } else {
                 panel.visibility = View.GONE

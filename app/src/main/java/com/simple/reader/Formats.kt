@@ -1,0 +1,381 @@
+package com.simple.reader
+
+import android.net.Uri
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.io.Writer
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+
+object Formats {
+    private val ws = Regex("\\s+")
+    private val known = setOf("zip", "fb2", "epub", "txt", "html", "htm", "xhtml", "docx", "md")
+    private val unsupported = setOf("pdf", "doc", "mobi", "azw", "azw3", "djvu", "djv", "rtf", "chm", "prc", "odt")
+    private val blockTags = hashSetOf(
+        "p", "div", "br", "li", "tr", "table", "ul", "ol", "dd", "dt", "blockquote", "section",
+        "article", "header", "footer", "aside", "pre", "hr", "figure", "figcaption", "center",
+        "h1", "h2", "h3", "h4", "h5", "h6"
+    )
+
+    fun baseName(name: String): String {
+        var n = name
+        while (true) {
+            val i = n.lastIndexOf('.')
+            if (i <= 0 || n.substring(i + 1).lowercase() !in known) break
+            n = n.substring(0, i)
+        }
+        return if (n.isBlank()) "Без названия" else n
+    }
+
+    fun convert(f: File, name: String, w: Writer, cov: File): Pair<String, String> {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val head = ByteArray(4)
+        FileInputStream(f).use { it.read(head) }
+        if (head[0] == 0x50.toByte() && head[1] == 0x4B.toByte()) return convertZip(f, w, cov)
+        if (head[0] == 0x25.toByte() && head[1] == 0x50.toByte() && head[2] == 0x44.toByte()) {
+            throw IllegalArgumentException("формат pdf пока не поддерживается")
+        }
+        if (ext in unsupported) throw IllegalArgumentException("формат .$ext пока не поддерживается")
+        val kind = when (ext) {
+            "fb2" -> "fb2"
+            "html", "htm", "xhtml" -> "html"
+            "txt", "md" -> "txt"
+            else -> sniff(f)
+        }
+        return when (kind) {
+            "fb2" -> FileInputStream(f).use { parseFb2(it, w, cov) }
+            "html" -> {
+                val text = FileInputStream(f).use { i -> openReader(i, true).use { it.readText() } }
+                extractHtml(text, w)
+                Pair("", "")
+            }
+            else -> txt(f, w)
+        }
+    }
+
+    private fun sniff(f: File): String {
+        val s = FileInputStream(f).use {
+            val b = ByteArray(4096)
+            val k = it.read(b)
+            String(b, 0, maxOf(k, 0), Charsets.ISO_8859_1).lowercase()
+        }
+        return when {
+            s.contains("<fictionbook") -> "fb2"
+            s.contains("<html") || s.contains("<!doctype html") || s.contains("<body") -> "html"
+            else -> "txt"
+        }
+    }
+
+    private fun openZip(f: File): ZipFile = try {
+        ZipFile(f, Charsets.UTF_8)
+    } catch (e: Exception) {
+        ZipFile(f, Charsets.ISO_8859_1)
+    }
+
+    private fun convertZip(f: File, w: Writer, cov: File): Pair<String, String> {
+        val zf = openZip(f)
+        try {
+            val names = HashSet<String>()
+            var fb2: ZipEntry? = null
+            val en = zf.entries()
+            while (en.hasMoreElements()) {
+                val e = en.nextElement()
+                names.add(e.name)
+                if (fb2 == null && e.name.lowercase().endsWith(".fb2")) fb2 = e
+            }
+            if (names.contains("META-INF/container.xml")) return epub(zf, w, cov)
+            if (names.contains("word/document.xml")) return docx(zf, w)
+            if (fb2 != null) return zf.getInputStream(fb2).use { parseFb2(it, w, cov) }
+            throw IllegalArgumentException("неподдерживаемый архив")
+        } finally {
+            zf.close()
+        }
+    }
+
+    private fun txt(f: File, w: Writer): Pair<String, String> {
+        var blank = 0
+        var total = 0
+        FileInputStream(f).use { fi ->
+            BufferedReader(openReader(fi, false)).use { r ->
+                var line = r.readLine()
+                var k = 0
+                while (line != null && k < 3000) {
+                    total++
+                    if (line.isBlank()) blank++
+                    line = r.readLine()
+                    k++
+                }
+            }
+        }
+        val join = total > 0 && blank * 100 / total >= 20
+        val sb = StringBuilder()
+        fun flush() {
+            val t = ws.replace(sb, " ").trim()
+            if (t.isNotEmpty()) {
+                w.write(t)
+                w.write("\n")
+            }
+            sb.setLength(0)
+        }
+        FileInputStream(f).use { fi ->
+            BufferedReader(openReader(fi, false)).use { r ->
+                var line = r.readLine()
+                while (line != null) {
+                    if (join) {
+                        if (line.isBlank()) flush() else {
+                            if (sb.isNotEmpty()) sb.append(' ')
+                            sb.append(line)
+                        }
+                    } else {
+                        sb.append(line)
+                        flush()
+                    }
+                    line = r.readLine()
+                }
+                flush()
+            }
+        }
+        return Pair("", "")
+    }
+
+    private fun xml(input: InputStream): XmlPullParser {
+        val p = XmlPullParserFactory.newInstance().newPullParser()
+        p.setInput(openReader(input, true))
+        return p
+    }
+
+    private fun resolve(dir: String, href: String): String {
+        val h = Uri.decode(href.substringBefore('#'))
+        val parts = ArrayList<String>()
+        if (dir.isNotEmpty()) parts.addAll(dir.split('/'))
+        for (seg in h.split('/')) {
+            when (seg) {
+                "", "." -> {}
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.size - 1)
+                else -> parts.add(seg)
+            }
+        }
+        return parts.joinToString("/")
+    }
+
+    private fun epub(zf: ZipFile, w: Writer, cov: File): Pair<String, String> {
+        val cont = zf.getEntry("META-INF/container.xml") ?: throw IllegalArgumentException("нет container.xml")
+        var opfPath = ""
+        zf.getInputStream(cont).use { ins ->
+            val p = xml(ins)
+            var ev = p.eventType
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                if (ev == XmlPullParser.START_TAG && p.name.endsWith("rootfile") && opfPath.isEmpty()) {
+                    opfPath = p.getAttributeValue(null, "full-path") ?: ""
+                }
+                ev = p.next()
+            }
+        }
+        val opf = zf.getEntry(opfPath) ?: throw IllegalArgumentException("нет файла opf")
+        val dir = opfPath.substringBeforeLast('/', "")
+        val manifest = HashMap<String, Array<String>>()
+        val spine = ArrayList<String>()
+        var title = ""
+        var author = ""
+        var coverId = ""
+        zf.getInputStream(opf).use { ins ->
+            val p = xml(ins)
+            var cur = 0
+            val tb = StringBuilder()
+            var ev = p.eventType
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                if (ev == XmlPullParser.START_TAG) {
+                    val nm = p.name
+                    if (nm == "item") {
+                        manifest[p.getAttributeValue(null, "id") ?: ""] = arrayOf(
+                            p.getAttributeValue(null, "href") ?: "",
+                            p.getAttributeValue(null, "properties") ?: ""
+                        )
+                    } else if (nm == "itemref") {
+                        spine.add(p.getAttributeValue(null, "idref") ?: "")
+                    } else if (nm == "meta" && p.getAttributeValue(null, "name") == "cover") {
+                        coverId = p.getAttributeValue(null, "content") ?: ""
+                    } else if ((nm == "dc:title" || nm == "title") && title.isEmpty()) {
+                        cur = 1
+                        tb.setLength(0)
+                    } else if ((nm == "dc:creator" || nm == "creator") && author.isEmpty()) {
+                        cur = 2
+                        tb.setLength(0)
+                    }
+                } else if (ev == XmlPullParser.TEXT) {
+                    if (cur != 0) tb.append(p.text)
+                } else if (ev == XmlPullParser.END_TAG) {
+                    val nm = p.name
+                    if (cur == 1 && (nm == "dc:title" || nm == "title")) {
+                        title = tb.toString().trim()
+                        cur = 0
+                    } else if (cur == 2 && (nm == "dc:creator" || nm == "creator")) {
+                        author = tb.toString().trim()
+                        cur = 0
+                    }
+                }
+                ev = p.next()
+            }
+        }
+        var cp: String? = manifest[coverId]?.get(0)
+        if (cp == null) {
+            for ((_, v) in manifest) {
+                if (v[1].contains("cover-image")) {
+                    cp = v[0]
+                    break
+                }
+            }
+        }
+        if (cp != null) {
+            val e = zf.getEntry(resolve(dir, cp))
+            if (e != null) saveCoverBytes(zf.getInputStream(e).use { it.readBytes() }, cov)
+        }
+        for (idref in spine) {
+            val href = manifest[idref]?.get(0) ?: continue
+            val e = zf.getEntry(resolve(dir, href)) ?: continue
+            val t = zf.getInputStream(e).use { i -> openReader(i, true).use { it.readText() } }
+            extractHtml(t, w)
+        }
+        return Pair(title, author)
+    }
+
+    private fun docx(zf: ZipFile, w: Writer): Pair<String, String> {
+        val e = zf.getEntry("word/document.xml") ?: throw IllegalArgumentException("нет document.xml")
+        zf.getInputStream(e).use { ins ->
+            val p = xml(ins)
+            val sb = StringBuilder()
+            var inT = false
+            var heading = false
+            var ev = p.eventType
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                if (ev == XmlPullParser.START_TAG) {
+                    when (p.name) {
+                        "w:p" -> {
+                            sb.setLength(0)
+                            heading = false
+                        }
+                        "w:pStyle" -> {
+                            val v = (p.getAttributeValue(null, "w:val") ?: "").lowercase()
+                            if (v.startsWith("heading") || v == "title") heading = true
+                        }
+                        "w:t" -> inT = true
+                        "w:tab", "w:br" -> sb.append(' ')
+                    }
+                } else if (ev == XmlPullParser.TEXT) {
+                    if (inT) sb.append(p.text)
+                } else if (ev == XmlPullParser.END_TAG) {
+                    when (p.name) {
+                        "w:t" -> inT = false
+                        "w:p" -> {
+                            val t = ws.replace(sb, " ").trim()
+                            if (t.isNotEmpty()) {
+                                if (heading) w.write("#")
+                                w.write(t)
+                                w.write("\n")
+                            }
+                            sb.setLength(0)
+                        }
+                    }
+                }
+                ev = p.next()
+            }
+        }
+        return Pair("", "")
+    }
+
+    private fun decodeEntity(e: String): String? {
+        return when (e) {
+            "nbsp" -> " "
+            "amp" -> "&"
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos" -> "'"
+            "laquo" -> "«"
+            "raquo" -> "»"
+            "mdash" -> "—"
+            "ndash" -> "–"
+            "hellip" -> "…"
+            "ldquo" -> "“"
+            "rdquo" -> "”"
+            "lsquo", "rsquo" -> "’"
+            "shy" -> ""
+            else -> {
+                if (e.startsWith("#") && e.length > 1) {
+                    val cp = if (e[1] == 'x' || e[1] == 'X') e.substring(2).toIntOrNull(16) else e.substring(1).toIntOrNull()
+                    if (cp != null && cp in 1..0x10FFFF) String(Character.toChars(cp)) else null
+                } else null
+            }
+        }
+    }
+
+    fun extractHtml(s: String, w: Writer) {
+        val sb = StringBuilder()
+        var isHead = false
+        var skip = 0
+        var i = 0
+        val n = s.length
+        fun flush() {
+            val t = ws.replace(sb, " ").trim()
+            if (t.isNotEmpty()) {
+                if (isHead) w.write("#")
+                w.write(t)
+                w.write("\n")
+            }
+            sb.setLength(0)
+        }
+        while (i < n) {
+            val ch = s[i]
+            if (ch == '<') {
+                if (s.startsWith("<!--", i)) {
+                    val e = s.indexOf("-->", i + 4)
+                    i = if (e < 0) n else e + 3
+                    continue
+                }
+                val e = s.indexOf('>', i + 1)
+                if (e < 0) break
+                var tag = s.substring(i + 1, e)
+                i = e + 1
+                if (tag.isEmpty() || tag[0] == '!' || tag[0] == '?') continue
+                val closing = tag[0] == '/'
+                if (closing) tag = tag.substring(1)
+                var k = 0
+                while (k < tag.length && !tag[k].isWhitespace() && tag[k] != '/') k++
+                val name = tag.substring(0, k).lowercase()
+                if (name == "script" || name == "style" || name == "head") {
+                    if (closing) {
+                        if (skip > 0) skip--
+                    } else if (!tag.endsWith("/")) skip++
+                    continue
+                }
+                if (skip == 0 && name in blockTags) {
+                    flush()
+                    if (name.length == 2 && name[0] == 'h' && name[1] in '1'..'3') isHead = !closing
+                }
+                continue
+            }
+            if (skip > 0) {
+                i++
+                continue
+            }
+            if (ch == '&') {
+                val e = s.indexOf(';', i + 1)
+                if (e > i + 1 && e <= i + 10) {
+                    val dec = decodeEntity(s.substring(i + 1, e))
+                    if (dec != null) {
+                        sb.append(dec)
+                        i = e + 1
+                        continue
+                    }
+                }
+            }
+            sb.append(ch)
+            i++
+        }
+        flush()
+    }
+}

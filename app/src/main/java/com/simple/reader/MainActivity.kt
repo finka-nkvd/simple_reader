@@ -77,7 +77,7 @@ class MainActivity : Activity() {
         root.addView(head)
 
         empty = TextView(this)
-        empty.text = "Нажмите «+ Книга» и выберите файлы fb2 или fb2.zip"
+        empty.text = "Нажмите «+ Книга» и выберите файлы: fb2, epub, txt, docx, html"
         empty.setTextColor(pal.sub)
         empty.setPadding(pad, pad, pad, pad)
         root.addView(empty)

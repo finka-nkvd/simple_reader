@@ -1,5 +1,6 @@
 package com.simple.reader
 
+import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
@@ -24,6 +25,7 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
 
     var onCenterTap: (() -> Unit)? = null
     var onTurn: (() -> Unit)? = null
+    var onCounted: (() -> Unit)? = null
     var animEnabled = true
 
     private val n = lines.size
@@ -57,6 +59,11 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
     private var bg = Color.WHITE
     private var downX = 0f
 
+    @Volatile
+    private var countGen = 0
+    private var countingGen = -1
+    private var pageStarts: LongArray? = null
+
     init {
         hPaint.typeface = Typeface.DEFAULT_BOLD
         fPaint.textAlign = Paint.Align.RIGHT
@@ -65,24 +72,37 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
     private fun sp(v: Float) =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
+    private fun key(p: Int, l: Int): Long = (p.toLong() shl 20) or l.toLong()
+
     fun bgColor() = bg
 
     fun percent(): Int = if (n == 0) 0 else if (nextP >= n) 100 else curP * 100 / n
 
-    fun setStyle(sizeSp: Float, dark: Boolean) {
+    /** Цвета: dark — тёмная тема, warm 0..1 — насколько «тёплая» (жёлтая) подсветка для глаз. */
+    fun setColors(dark: Boolean, warm: Float) {
+        val ev = ArgbEvaluator()
+        fun mix(a: String, b: String): Int =
+            ev.evaluate(warm, Color.parseColor(a), Color.parseColor(b)) as Int
+        bg = if (dark) mix("#121212", "#1B1610") else mix("#FAF6EE", "#F3E3BC")
+        val fg = if (dark) mix("#BDBDBD", "#CDB48A") else mix("#222222", "#3A2E1A")
+        bgPaint.color = bg
+        paint.color = fg
+        hPaint.color = fg
+        fPaint.color = if (dark) mix("#777777", "#8A7556") else mix("#999999", "#8C7A55")
+        invalidate()
+    }
+
+    fun setStyle(sizeSp: Float, dark: Boolean, warm: Float) {
         finishAnim()
         val off = currentOffset()
         val p = curP
         paint.textSize = sp(sizeSp)
         hPaint.textSize = sp(sizeSp + 3f)
         fPaint.textSize = sp(12f)
-        val fg = Color.parseColor(if (dark) "#BDBDBD" else "#222222")
-        bg = Color.parseColor(if (dark) "#121212" else "#FAF6EE")
-        bgPaint.color = bg
-        paint.color = fg
-        hPaint.color = fg
-        fPaint.color = Color.parseColor(if (dark) "#777777" else "#999999")
+        setColors(dark, warm)
         cache.evictAll()
+        countGen++
+        pageStarts = null
         setPosition(p, off)
         invalidate()
     }
@@ -119,6 +139,8 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
         th = h - padTop - padBottom
         if (tw <= 0 || th <= 0) return
         cache.evictAll()
+        countGen++
+        pageStarts = null
         if (n > 0) applyPending()
     }
 
@@ -198,6 +220,91 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
             l = k
         }
         return Pos(p, l)
+    }
+
+    /** [номер страницы, всего страниц] или null, если подсчёт ещё не завершён. */
+    fun pageInfo(): IntArray? {
+        val st = pageStarts ?: return null
+        if (st.isEmpty() || segs.isEmpty()) return null
+        val k = key(curP, curL)
+        var lo = 0
+        var hi = st.size - 1
+        var ans = 0
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (st[mid] <= k) {
+                ans = mid
+                lo = mid + 1
+            } else hi = mid - 1
+        }
+        return intArrayOf(ans + 1, st.size)
+    }
+
+    /** Запускает подсчёт страниц в фоне (один раз для текущих размеров и шрифта). */
+    fun ensureCount() {
+        if (n == 0 || tw <= 0 || th <= 0 || pageStarts != null || countingGen == countGen) return
+        val gen = countGen
+        countingGen = gen
+        val w = tw
+        val h = th
+        val ts = paint.textSize
+        val hs = hPaint.textSize
+        val t = Thread {
+            val p = TextPaint(Paint.ANTI_ALIAS_FLAG)
+            p.textSize = ts
+            val hp = TextPaint(Paint.ANTI_ALIAS_FLAG)
+            hp.typeface = Typeface.DEFAULT_BOLD
+            hp.textSize = hs
+            val starts = ArrayList<Long>()
+            starts.add(0L)
+            var para = 0
+            var line = 0
+            var y = 0f
+            var lay: StaticLayout? = null
+            var layPara = -1
+            var cancelled = false
+            while (para < n) {
+                if (gen != countGen) {
+                    cancelled = true
+                    break
+                }
+                val s = lines[para]
+                val isH = s.startsWith("#")
+                if (layPara != para) {
+                    lay = if (isH)
+                        StaticLayout(s.substring(1), hp, w, Layout.Alignment.ALIGN_CENTER, 1.15f, 0f, false)
+                    else
+                        StaticLayout("\u2003\u2003" + s, p, w, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false)
+                    layPara = para
+                }
+                val ly = lay!!
+                if (line == 0 && y > 0f) y += if (isH) ts * 0.9f else ts * 0.3f
+                val top = ly.getLineTop(line)
+                var l = line
+                while (l < ly.lineCount && y + (ly.getLineBottom(l) - top) <= h) l++
+                if (l == line && y == 0f) l = line + 1
+                if (l > line) y += (ly.getLineBottom(l - 1) - top)
+                if (l < ly.lineCount) {
+                    starts.add(key(para, l))
+                    y = 0f
+                    line = l
+                } else {
+                    para++
+                    line = 0
+                }
+            }
+            if (!cancelled) {
+                val arr = starts.toLongArray()
+                post {
+                    if (gen == countGen) {
+                        pageStarts = arr
+                        onCounted?.invoke()
+                    }
+                }
+            }
+        }
+        t.priority = Thread.MIN_PRIORITY
+        t.start()
     }
 
     private fun finishAnim() {
