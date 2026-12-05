@@ -44,7 +44,7 @@ object Formats {
         val kind = when (ext) {
             "fb2" -> "fb2"
             "html", "htm", "xhtml" -> "html"
-            "txt", "md" -> "txt"
+            "txt", "md" -> if (ext == "md") "md" else "txt"
             else -> sniff(f)
         }
         return when (kind) {
@@ -54,7 +54,7 @@ object Formats {
                 extractHtml(text, w)
                 Pair("", "")
             }
-            else -> txt(f, w)
+            else -> txt(f, w, kind == "md")
         }
     }
 
@@ -100,7 +100,19 @@ object Formats {
         return epub(f, c, opfs, w, cov)
     }
 
-    private fun txt(f: File, w: Writer): Pair<String, String> {
+    private val mdRe = Regex("^(#{1,6})\\s+(.*?)\\s*#*$")
+    private val chapA = Regex("^(?:глава|часть|книга|chapter|part|book)\\s+(?:\\d{1,4}|[ivxlc]{1,8}|первая|вторая|третья|четвёртая|четвертая|пятая|шестая|седьмая|восьмая|девятая|десятая|one|two|three|four|five|six|seven|eight|nine|ten)[.:]?$")
+    private val chapB = Regex("^(?:глава|часть|книга|chapter|part|book)\\s+(?:\\d{1,4}|[ivxlc]{1,8}|первая|вторая|третья|четвёртая|четвертая|пятая|шестая|седьмая|восьмая|девятая|десятая|one|two|three|four|five|six|seven|eight|nine|ten)\\s*[.:—–-]\\s*\\S.{0,50}$")
+    private val chapC = Regex("^(?:пролог|эпилог|предисловие|послесловие|prologue|epilogue|preface|afterword)[.:]?$")
+
+    /** Осторожная проверка: короткая строка вида «Глава 5», «Часть II. Название», «Эпилог». */
+    private fun isChapter(t: String): Boolean {
+        if (t.length > 70) return false
+        val l = t.lowercase()
+        return chapA.matches(l) || chapB.matches(l) || chapC.matches(l)
+    }
+
+    private fun txt(f: File, w: Writer, md: Boolean): Pair<String, String> {
         var blank = 0
         var total = 0
         FileInputStream(f).use { fi ->
@@ -120,6 +132,7 @@ object Formats {
         fun flush() {
             val t = ws.replace(sb, " ").trim()
             if (t.isNotEmpty()) {
+                if (isChapter(t)) w.write("#") else if (t[0] == '#') w.write("\u2003")
                 w.write(t)
                 w.write("\n")
             }
@@ -129,7 +142,13 @@ object Formats {
             BufferedReader(openReader(fi, false)).use { r ->
                 var line = r.readLine()
                 while (line != null) {
-                    if (join) {
+                    val mh = if (md) mdRe.find(line.trim()) else null
+                    if (mh != null && mh.groupValues[2].isNotBlank()) {
+                        flush()
+                        w.write("#".repeat(mh.groupValues[1].length.coerceAtMost(3)))
+                        w.write(ws.replace(mh.groupValues[2], " ").trim())
+                        w.write("\n")
+                    } else if (join) {
                         if (line.isBlank()) flush() else {
                             if (sb.isNotEmpty()) sb.append(' ')
                             sb.append(line)
@@ -265,18 +284,21 @@ object Formats {
         val p = xml(z)
         val sb = StringBuilder()
         var inT = false
-        var heading = false
+        var heading = 0
         var ev = p.eventType
         while (ev != XmlPullParser.END_DOCUMENT) {
             if (ev == XmlPullParser.START_TAG) {
                 when (p.name) {
                     "w:p" -> {
                         sb.setLength(0)
-                        heading = false
+                        heading = 0
                     }
                     "w:pStyle" -> {
                         val v = (p.getAttributeValue(null, "w:val") ?: "").lowercase()
-                        if (v.startsWith("heading") || v == "title") heading = true
+                        if (v == "title") heading = 1
+                        else if (v.startsWith("heading")) {
+                            heading = (v.removePrefix("heading").trim().takeWhile { it.isDigit() }.toIntOrNull() ?: 1).coerceIn(1, 3)
+                        }
                     }
                     "w:t" -> inT = true
                     "w:tab", "w:br" -> sb.append(' ')
@@ -289,7 +311,7 @@ object Formats {
                     "w:p" -> {
                         val t = ws.replace(sb, " ").trim()
                         if (t.isNotEmpty()) {
-                            if (heading) w.write("#")
+                            if (heading > 0) w.write("#".repeat(heading))
                             w.write(t)
                             w.write("\n")
                         }
@@ -330,14 +352,14 @@ object Formats {
 
     fun extractHtml(s: String, w: Writer) {
         val sb = StringBuilder()
-        var isHead = false
+        var headLv = 0
         var skip = 0
         var i = 0
         val n = s.length
         fun flush() {
             val t = ws.replace(sb, " ").trim()
             if (t.isNotEmpty()) {
-                if (isHead) w.write("#")
+                if (headLv > 0) w.write("#".repeat(headLv))
                 w.write(t)
                 w.write("\n")
             }
@@ -369,7 +391,7 @@ object Formats {
                 }
                 if (skip == 0 && name in blockTags) {
                     flush()
-                    if (name.length == 2 && name[0] == 'h' && name[1] in '1'..'3') isHead = !closing
+                    if (name.length == 2 && name[0] == 'h' && name[1] in '1'..'3') headLv = if (closing) 0 else (name[1] - '0')
                 }
                 continue
             }

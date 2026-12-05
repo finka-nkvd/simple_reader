@@ -25,7 +25,7 @@ import java.nio.CharBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 
-class Book(val id: String, val title: String, val author: String)
+class Book(val id: String, val title: String, val author: String, val added: Long = 0L)
 
 object Store {
     fun file(c: Context, id: String) = File(c.filesDir, "$id.txt")
@@ -41,7 +41,9 @@ object Store {
             val a = JSONArray(f.readText())
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
-                out.add(Book(o.getString("id"), o.getString("t"), o.getString("a")))
+                var added = o.optLong("d", 0L)
+                if (added <= 0L) added = file(c, o.getString("id")).lastModified()
+                out.add(Book(o.getString("id"), o.getString("t"), o.getString("a"), added))
             }
         } catch (e: Exception) {
         }
@@ -51,7 +53,7 @@ object Store {
     @Synchronized
     private fun save(c: Context, l: List<Book>) {
         val a = JSONArray()
-        for (b in l) a.put(JSONObject().put("id", b.id).put("t", b.title).put("a", b.author))
+        for (b in l) a.put(JSONObject().put("id", b.id).put("t", b.title).put("a", b.author).put("d", b.added))
         index(c).writeText(a.toString())
     }
 
@@ -96,7 +98,7 @@ object Store {
             val title = if (meta.first.isBlank()) Formats.baseName(name) else meta.first
             synchronized(this) {
                 val l = list(c)
-                l.add(0, Book(id, title, meta.second))
+                l.add(0, Book(id, title, meta.second, System.currentTimeMillis()))
                 save(c, l)
             }
             return null
@@ -124,6 +126,7 @@ fun parseFb2(input: InputStream, w: Writer, coverOut: File): Pair<String, String
     var inBody = false
     var skip = false
     var heading = 0
+    var depth = 0
     var inP = false
     var meta = 0
     var inCover = false
@@ -161,6 +164,7 @@ fun parseFb2(input: InputStream, w: Writer, coverOut: File): Pair<String, String
                     inBody = true
                     skip = p.getAttributeValue(null, "name") == "notes"
                 }
+                "section" -> depth++
                 "title" -> if (inBody) heading++
                 "p", "v", "subtitle", "text-author" -> if (inBody && !skip) {
                     inP = true
@@ -185,12 +189,13 @@ fun parseFb2(input: InputStream, w: Writer, coverOut: File): Pair<String, String
                     binMatch = false
                     bin.setLength(0)
                 }
+                "section" -> if (depth > 0) depth--
                 "title" -> if (inBody && heading > 0) heading--
                 "body" -> { inBody = false; skip = false }
                 "p", "v", "subtitle", "text-author" -> if (inP) {
                     val t = wsRe.replace(sb, " ").trim()
                     if (t.isNotEmpty()) {
-                        if (heading > 0) w.write("#")
+                        if (heading > 0) w.write("#".repeat(depth.coerceIn(1, 3)))
                         w.write(t)
                         w.write("\n")
                     }

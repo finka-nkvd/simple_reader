@@ -26,6 +26,12 @@ class MainActivity : Activity() {
     private lateinit var total: TextView
     private lateinit var pal: Ui.Pal
     private lateinit var prefs: SharedPreferences
+    private lateinit var sortLabel: TextView
+    private val sortNames = arrayOf(
+        "По названию (А–Я)", "По автору (А–Я)",
+        "Сначала новые (по добавлению)", "Сначала старые (по добавлению)",
+        "Недавно открытые", "Давно открытые"
+    )
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
@@ -55,6 +61,22 @@ class MainActivity : Activity() {
         total.setTextColor(pal.sub)
         col.addView(title)
         col.addView(total)
+        sortLabel = TextView(this)
+        sortLabel.textSize = 13f
+        sortLabel.setTextColor(pal.accent)
+        sortLabel.setPadding(0, (6 * d).toInt(), (12 * d).toInt(), (2 * d).toInt())
+        sortLabel.setOnClickListener {
+            val cur = prefs.getInt("sort", 2).coerceIn(0, sortNames.size - 1)
+            AlertDialog.Builder(this)
+                .setTitle("Сортировка")
+                .setSingleChoiceItems(sortNames, cur) { dlg, which ->
+                    prefs.edit().putInt("sort", which).apply()
+                    dlg.dismiss()
+                    refresh()
+                }
+                .show()
+        }
+        col.addView(sortLabel)
         head.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         val theme = Ui.chip(this, "Тема", pal.chip, pal.text)
@@ -158,7 +180,8 @@ class MainActivity : Activity() {
                 .setPositiveButton("Удалить") { _, _ ->
                     Store.delete(this, b.id)
                     prefs.edit().remove("p_" + b.id).remove("o_" + b.id)
-                        .remove("pct_" + b.id).remove("t_" + b.id).apply()
+                        .remove("pct_" + b.id).remove("t_" + b.id)
+                        .remove("lo_" + b.id).remove("bm_" + b.id).apply()
                     refresh()
                 }
                 .setNegativeButton("Отмена", null)
@@ -174,8 +197,42 @@ class MainActivity : Activity() {
         refresh()
     }
 
+    /** Возвращает отсортированную копию; сами книги и их id не меняются. Книги без даты/автора идут в конце. */
+    private fun sorted(src: MutableList<Book>): MutableList<Book> {
+        val mode = prefs.getInt("sort", 2)
+        val coll = java.text.Collator.getInstance(java.util.Locale("ru"))
+        coll.strength = java.text.Collator.PRIMARY
+        fun key(s: String) = s.trim().trimStart { !it.isLetterOrDigit() }.lowercase()
+        val byTitle = Comparator<Book> { a, b -> coll.compare(key(a.title), key(b.title)) }
+        fun opened(b: Book) = prefs.getLong("lo_" + b.id, 0L)
+        val cmp: Comparator<Book> = when (mode) {
+            0 -> byTitle
+            1 -> Comparator<Book> { a, b ->
+                val ka = key(a.author)
+                val kb = key(b.author)
+                if (ka.isEmpty() != kb.isEmpty()) { if (ka.isEmpty()) 1 else -1 }
+                else if (ka.isEmpty()) 0
+                else coll.compare(ka, kb)
+            }.then(byTitle)
+            2 -> Comparator<Book> { a, b -> b.added.compareTo(a.added) }
+            3 -> Comparator<Book> { a, b -> a.added.compareTo(b.added) }
+            4 -> Comparator<Book> { a, b ->
+                val x = opened(a)
+                val y = opened(b)
+                if ((x == 0L) != (y == 0L)) { if (x == 0L) 1 else -1 } else y.compareTo(x)
+            }
+            else -> Comparator<Book> { a, b ->
+                val x = opened(a)
+                val y = opened(b)
+                if ((x == 0L) != (y == 0L)) { if (x == 0L) 1 else -1 } else x.compareTo(y)
+            }
+        }
+        return src.sortedWith(cmp).toMutableList()
+    }
+
     private fun refresh() {
-        books = Store.list(this)
+        books = sorted(Store.list(this))
+        sortLabel.text = "Сортировка: " + sortNames[prefs.getInt("sort", 2).coerceIn(0, sortNames.size - 1)] + " ▾"
         adapter.notifyDataSetChanged()
         empty.visibility = if (books.isEmpty()) View.VISIBLE else View.GONE
         total.text = "Всего прочитано: " + Ui.fmt(prefs.getLong("t_all", 0))

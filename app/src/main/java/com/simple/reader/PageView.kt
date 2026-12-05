@@ -116,6 +116,50 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
     fun savedPara() = if (segs.isEmpty()) pendP else curP
     fun savedOffset() = currentOffset()
 
+    /** Абзац, с которого начинается текущая страница. */
+    fun currentPara() = if (segs.isEmpty()) pendP else curP
+
+    /** Переход к абзацу p и смещению символа off (история «назад» сбрасывается). */
+    fun goTo(p: Int, off: Int) {
+        if (n == 0) return
+        finishAnim()
+        setPosition(p, off)
+        onTurn?.invoke()
+    }
+
+    /** Номер страницы для позиции (абзац, смещение) или 0, если подсчёт ещё не завершён. */
+    fun pageOf(p: Int, off: Int): Int {
+        val st = pageStarts ?: return 0
+        if (st.isEmpty() || p < 0 || p >= n || tw <= 0) return 0
+        val k = key(p, layoutFor(p).getLineForOffset(off.coerceAtLeast(0)))
+        var lo = 0
+        var hi = st.size - 1
+        var ans = 0
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (st[mid] <= k) {
+                ans = mid
+                lo = mid + 1
+            } else hi = mid - 1
+        }
+        return ans + 1
+    }
+
+    /** Короткий фрагмент текста, начиная с позиции (абзац, смещение). */
+    fun snippetAt(p: Int, off: Int, max: Int): String {
+        if (p < 0 || p >= n || tw <= 0) return ""
+        val t = layoutFor(p).text
+        val sb = StringBuilder()
+        sb.append(t.subSequence(off.coerceIn(0, t.length), t.length).toString().trim())
+        var q = p + 1
+        while (sb.length < max && q < n) {
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(lines[q].trimStart('#').trim())
+            q++
+        }
+        return if (sb.length > max) sb.substring(0, max).trimEnd() + "…" else sb.toString()
+    }
+
     private fun currentOffset(): Int {
         if (n == 0 || segs.isEmpty()) return pendOff
         return layoutFor(curP).getLineStart(curL)
@@ -150,7 +194,7 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
         cache.get(p)?.let { return it }
         val s = lines[p]
         val lay = if (s.startsWith("#"))
-            StaticLayout(s.substring(1), hPaint, tw, Layout.Alignment.ALIGN_CENTER, 1.15f, 0f, false)
+            StaticLayout(s.trimStart('#'), hPaint, tw, Layout.Alignment.ALIGN_CENTER, 1.15f, 0f, false)
         else
             StaticLayout("\u2003\u2003" + s, paint, tw, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false)
         cache.put(p, lay)
@@ -272,7 +316,7 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
                 val isH = s.startsWith("#")
                 if (layPara != para) {
                     lay = if (isH)
-                        StaticLayout(s.substring(1), hp, w, Layout.Alignment.ALIGN_CENTER, 1.15f, 0f, false)
+                        StaticLayout(s.trimStart('#'), hp, w, Layout.Alignment.ALIGN_CENTER, 1.15f, 0f, false)
                     else
                         StaticLayout("\u2003\u2003" + s, p, w, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false)
                     layPara = para

@@ -15,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 
 class ReaderActivity : Activity() {
     private lateinit var pv: PageView
@@ -27,6 +28,7 @@ class ReaderActivity : Activity() {
     private var warm = 0f
     private var animOn = true
     private var last = 0L
+    private var lines: List<String> = emptyList()
 
     private fun applyBright(b: Float) {
         val lp = window.attributes
@@ -79,11 +81,12 @@ class ReaderActivity : Activity() {
         id = intent.getStringExtra("id") ?: run { finish(); return }
         window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         prefs = getSharedPreferences("r", 0)
+        prefs.edit().putLong("lo_$id", System.currentTimeMillis()).apply()
         size = prefs.getFloat("size", 18f)
         dark = prefs.getBoolean("dark", false)
         warm = prefs.getFloat("warm", 0f)
         animOn = prefs.getBoolean("anim", true)
-        val lines = try {
+        lines = try {
             Store.file(this, id).readLines()
         } catch (e: Exception) {
             emptyList()
@@ -160,6 +163,24 @@ class ReaderActivity : Activity() {
         }
         panel.addView(row1)
 
+        val row2 = LinearLayout(this)
+        row2.orientation = LinearLayout.HORIZONTAL
+        fun mk2(text: String): TextView {
+            val t = Ui.chip(this, text, chipBg, Color.WHITE)
+            t.textSize = 13f
+            t.setPadding((6 * d).toInt(), (9 * d).toInt(), (6 * d).toInt(), (9 * d).toInt())
+            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            lp.setMargins(m, 0, m, 0)
+            row2.addView(t, lp)
+            return t
+        }
+        mk2("Содержание").setOnClickListener { openToc() }
+        mk2("Закладки").setOnClickListener { openMarks() }
+        mk2("+ Закладка").setOnClickListener { addMark() }
+        val lpRow2 = LinearLayout.LayoutParams(-1, -2)
+        lpRow2.topMargin = (8 * d).toInt()
+        panel.addView(row2, lpRow2)
+
         val seek = SeekBar(this)
         seek.max = 99
         val b0 = prefs.getFloat("bright", -1f)
@@ -229,6 +250,50 @@ class ReaderActivity : Activity() {
         root.addView(pv, FrameLayout.LayoutParams(-1, -1))
         root.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
         setContentView(root)
+    }
+
+    private fun hidePanel() {
+        panel.visibility = View.GONE
+    }
+
+    private fun openToc() {
+        val heads = Toc.build(lines)
+        NavUi.showToc(this, Ui.Pal(dark), heads, pv.currentPara()) { p ->
+            pv.goTo(p, 0)
+            hidePanel()
+        }
+    }
+
+    private fun markMeta(m: Mark): String {
+        val pg = pv.pageOf(m.p, m.o)
+        val pct = m.p * 100 / maxOf(1, lines.size)
+        return (if (pg > 0) "стр. $pg · " else "") + "$pct%"
+    }
+
+    private fun openMarks() {
+        pv.ensureCount()
+        val list = Marks.load(prefs, id)
+        NavUi.showMarks(this, Ui.Pal(dark), list, { markMeta(it) }, { m ->
+            pv.goTo(m.p, m.o)
+            hidePanel()
+        }, { Marks.save(prefs, id, it) })
+    }
+
+    private fun addMark() {
+        val p = pv.savedPara()
+        val o = pv.savedOffset()
+        val list = Marks.load(prefs, id)
+        if (list.any { it.p == p && it.o == o }) {
+            Toast.makeText(this, "Закладка на этой странице уже есть", Toast.LENGTH_SHORT).show()
+            return
+        }
+        NavUi.askNewMark(this) { name ->
+            val snip = pv.snippetAt(p, o, 90)
+            val cur = Marks.load(prefs, id)
+            cur.add(Mark(p, o, name, snip))
+            Marks.save(prefs, id, cur)
+            Toast.makeText(this, "Закладка добавлена", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onKeyDown(code: Int, e: KeyEvent?): Boolean {
