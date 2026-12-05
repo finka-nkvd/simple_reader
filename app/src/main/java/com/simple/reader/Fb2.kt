@@ -50,11 +50,33 @@ object Store {
         return out
     }
 
-    @Synchronized
-    private fun save(c: Context, l: List<Book>) {
+    fun toJson(l: List<Book>): String {
         val a = JSONArray()
         for (b in l) a.put(JSONObject().put("id", b.id).put("t", b.title).put("a", b.author).put("d", b.added))
-        index(c).writeText(a.toString())
+        return a.toString()
+    }
+
+    fun parse(s: String): List<Book> {
+        val out = mutableListOf<Book>()
+        val a = JSONArray(s)
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            out.add(Book(o.getString("id"), o.getString("t"), o.optString("a", ""), o.optLong("d", 0L)))
+        }
+        return out
+    }
+
+    @Synchronized
+    fun merge(c: Context, add: List<Book>) {
+        val l = list(c)
+        val have = l.map { it.id }.toHashSet()
+        for (b in add) if (b.id !in have) l.add(b)
+        save(c, l)
+    }
+
+    @Synchronized
+    private fun save(c: Context, l: List<Book>) {
+        index(c).writeText(toJson(l))
     }
 
     @Synchronized

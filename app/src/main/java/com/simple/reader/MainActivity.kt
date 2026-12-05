@@ -76,7 +76,6 @@ class MainActivity : Activity() {
                 }
                 .show()
         }
-        col.addView(sortLabel)
         head.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         val theme = Ui.chip(this, "Тема", pal.chip, pal.text)
@@ -97,6 +96,38 @@ class MainActivity : Activity() {
         lpAdd.leftMargin = (8 * d).toInt()
         head.addView(add, lpAdd)
         root.addView(head)
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.gravity = Gravity.CENTER_VERTICAL
+        bar.setPadding(pad, 0, pad, (4 * d).toInt())
+        bar.addView(sortLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val bk = TextView(this)
+        bk.text = "Копия книг"
+        bk.textSize = 13f
+        bk.setTextColor(pal.accent)
+        bk.setPadding((12 * d).toInt(), (6 * d).toInt(), 0, (2 * d).toInt())
+        bk.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Резервная копия")
+                .setItems(arrayOf("Сохранить копию всех книг", "Восстановить из копии")) { _, which ->
+                    if (which == 0) {
+                        val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        i.addCategory(Intent.CATEGORY_OPENABLE)
+                        i.type = "application/zip"
+                        i.putExtra(Intent.EXTRA_TITLE, "simple_reader_" +
+                            java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date()) + ".zip")
+                        startActivityForResult(i, 2)
+                    } else {
+                        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        i.addCategory(Intent.CATEGORY_OPENABLE)
+                        i.type = "*/*"
+                        startActivityForResult(i, 3)
+                    }
+                }
+                .show()
+        }
+        bar.addView(bk)
+        root.addView(bar)
 
         empty = TextView(this)
         empty.text = "Нажмите «+ Книга» и выберите файлы: fb2, epub, txt, docx, html"
@@ -241,6 +272,26 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
+        if ((req == 2 || req == 3) && res == RESULT_OK && data?.data != null) {
+            val u = data.data!!
+            Toast.makeText(this, if (req == 2) "Сохраняю копию…" else "Восстанавливаю…", Toast.LENGTH_SHORT).show()
+            Thread {
+                var msg: String
+                try {
+                    msg = if (req == 2) {
+                        Backup.export(this, u)
+                        "Копия сохранена"
+                    } else "Добавлено книг из копии: " + Backup.restore(this, u)
+                } catch (e: Throwable) {
+                    msg = "Ошибка: " + e.javaClass.simpleName + ": " + e.message
+                }
+                runOnUiThread {
+                    AlertDialog.Builder(this).setMessage(msg).setPositiveButton("OK", null).show()
+                    if (req == 3) recreate()
+                }
+            }.start()
+            return
+        }
         if (req != 1 || res != RESULT_OK || data == null) return
         val uris = mutableListOf<android.net.Uri>()
         val clip = data.clipData
