@@ -266,7 +266,9 @@ class ReaderActivity : Activity() {
 
     private fun markMeta(m: Mark): String {
         val pg = pv.pageOf(m.p, m.o)
-        val pct = m.p * 100 / maxOf(1, lines.size)
+        val pi = pv.pageInfo()
+        val pct = if (pg > 0 && pi != null && pi[1] > 1) ((pg - 1) * 100 / (pi[1] - 1)).coerceIn(0, 100)
+        else m.p * 100 / maxOf(1, lines.size)
         return (if (pg > 0) "стр. $pg · " else "") + "$pct%"
     }
 

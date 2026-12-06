@@ -76,7 +76,16 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
 
     fun bgColor() = bg
 
-    fun percent(): Int = if (n == 0) 0 else if (nextP >= n) 100 else curP * 100 / n
+    /** Прочитано, %: по страницам (0 на первой, 100 на последней), пока страницы не посчитаны — по доле текста. */
+    fun percent(): Int {
+        if (n == 0) return 0
+        if (nextP >= n) return 100
+        val pi = pageInfo()
+        if (pi != null && pi[1] > 1) return ((pi[0] - 1) * 100 / (pi[1] - 1)).coerceIn(0, 99)
+        if (segs.isEmpty() || tw <= 0) return (curP * 100 / n).coerceIn(0, 99)
+        val lc = maxOf(1, layoutFor(curP).lineCount)
+        return ((curP + curL.toFloat() / lc) * 100f / n).toInt().coerceIn(0, 99)
+    }
 
     /** Цвета: dark — тёмная тема, warm 0..1 — насколько «тёплая» (жёлтая) подсветка для глаз. */
     fun setColors(dark: Boolean, warm: Float) {
