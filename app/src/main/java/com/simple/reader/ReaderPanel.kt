@@ -13,10 +13,13 @@ internal class ReaderPanel(
     context: Context,
     animated: Boolean,
     brightness: Float,
-    warmth: Float,
-    resize: (Float) -> Unit,
+    warmth: Float?,
+    resize: ((Float) -> Unit)?,
     toggleTheme: () -> Unit,
-    toggleAnimation: () -> Boolean,
+    toggleAnimation: (() -> Boolean)?,
+    vertical: Boolean,
+    toggleDirection: () -> Boolean,
+    contentsLabel: Int,
     contents: () -> Unit,
     marks: () -> Unit,
     addMark: () -> Unit,
@@ -39,17 +42,27 @@ internal class ReaderPanel(
         visibility = View.GONE
 
         val display = LinearLayout(context)
-        display.addChip(R.string.smaller_font).setOnClickListener { resize(-1f) }
-        display.addChip(R.string.larger_font).setOnClickListener { resize(1f) }
+        if (resize != null) {
+            display.addChip(R.string.smaller_font).setOnClickListener { resize(-1f) }
+            display.addChip(R.string.larger_font).setOnClickListener { resize(1f) }
+        }
         display.addChip(R.string.theme_toggle).setOnClickListener { toggleTheme() }
-        val animation = display.addChip(R.string.reader_animation, if (animated) accent else chipColor)
-        animation.setOnClickListener {
-            animation.background = Ui.round(if (toggleAnimation()) accent else chipColor, 20 * d)
+        if (toggleAnimation != null) {
+            val animation = display.addChip(R.string.reader_animation, if (animated) accent else chipColor)
+            animation.setOnClickListener {
+                animation.background = Ui.round(if (toggleAnimation()) accent else chipColor, 20 * d)
+            }
         }
         addView(display)
 
+        fun directionLabel(isVertical: Boolean) =
+            if (isVertical) R.string.reader_turn_vertical else R.string.reader_turn_horizontal
+        val direction = chip(directionLabel(vertical), chipColor)
+        direction.setOnClickListener { direction.setText(directionLabel(toggleDirection())) }
+        addRow(direction, 8)
+
         val navigation = LinearLayout(context)
-        navigation.addChip(R.string.contents, small = true).setOnClickListener { contents() }
+        navigation.addChip(contentsLabel, small = true).setOnClickListener { contents() }
         navigation.addChip(R.string.marks, small = true).setOnClickListener { marks() }
         navigation.addChip(R.string.mark, small = true).setOnClickListener { addMark() }
         addRow(navigation, 8)
@@ -58,7 +71,9 @@ internal class ReaderPanel(
         auto.setOnClickListener { setBrightness(-1f) }
         val brightnessStep = if (brightness >= 0f) ((brightness * 100).toInt() - 1).coerceIn(0, 99) else 50
         addRow(slider(R.string.reader_brightness, 99, brightnessStep, auto) { setBrightness((it + 1) / 100f) }, 10)
-        addRow(slider(R.string.reader_warmth, 100, (warmth * 100).toInt()) { setWarmth(it / 100f) }, 4)
+        if (warmth != null) {
+            addRow(slider(R.string.reader_warmth, 100, (warmth * 100).toInt()) { setWarmth(it / 100f) }, 4)
+        }
 
         info.textSize = 13f
         info.setTextColor(Ui.color(context, R.color.panel_sub))

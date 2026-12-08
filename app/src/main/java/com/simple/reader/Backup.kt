@@ -13,17 +13,17 @@ import java.util.zip.ZipOutputStream
 
 /** Резервная копия: один zip (книги, обложки, индекс, прогресс, закладки, настройки) в месте, которое выбирает пользователь. */
 object Backup {
-    private val nameRe = Regex("^\\d+\\.(txt|jpg)$")
+    private val nameRe = Regex("^\\d+\\.(txt|jpg|pdf|img)$")
     private val bookTypes = mapOf("p" to "i", "o" to "i", "pct" to "i", "t" to "l", "lo" to "l", "bm" to "s")
     private val settingTypes = mapOf("size" to "f", "warm" to "f", "bright" to "f", "dark" to "b",
-        "anim" to "b", "sort" to "i", "t_all" to "l")
+        "anim" to "b", "sort" to "i", "t_all" to "l", "vertical" to "b")
     private const val INDEX_LIMIT = 2 * MIB
     private const val PREFS_LIMIT = 4 * MIB
 
     fun export(c: Context, uri: Uri) {
         val books = Store.list(c)
         val index = Store.toJson(books).toByteArray(Charsets.UTF_8)
-        val files = books.flatMap { listOf(Store.file(c, it.id), Store.cover(c, it.id)).filter(File::isFile) }
+        val files = books.flatMap { listOf(Store.file(c, it.id, it.format), Store.cover(c, it.id)).filter(File::isFile) }
         val preferences = JSONArray()
         for ((key, value) in c.getSharedPreferences("r", 0).all) {
             val type = when (value) {
@@ -86,7 +86,7 @@ object Backup {
             }
             val bytes = index ?: throw IllegalArgumentException(c.getString(R.string.invalid_backup))
             val books = Store.parse(bytes.toString(Charsets.UTF_8))
-                .filter { "${it.id}.txt" in names }
+                .filter { "${it.id}.${it.format.extension}" in names }
                 .distinctBy { it.id }
             val saved = preferences?.let { JSONArray(it.toString(Charsets.UTF_8)) } ?: JSONArray()
             return synchronized(Store) {
@@ -112,7 +112,7 @@ object Backup {
                 val published = ArrayList<File>()
                 try {
                     for (book in add) {
-                        for (target in listOf(Store.file(c, book.id), Store.cover(c, book.id))) {
+                        for (target in listOf(Store.file(c, book.id, book.format), Store.cover(c, book.id))) {
                             val source = File(stage, target.name)
                             if (!source.exists()) continue
                             if (target.exists() || !source.renameTo(target)) throw java.io.IOException(target.name)

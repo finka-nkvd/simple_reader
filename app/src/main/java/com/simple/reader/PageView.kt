@@ -13,17 +13,12 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.LruCache
 import android.util.TypedValue
-import android.view.MotionEvent
-import android.view.View
 import android.view.animation.DecelerateInterpolator
-import kotlin.math.abs
 
-internal class PageView(ctx: Context, private val lines: BookText) : View(ctx) {
+internal class PageView(ctx: Context, private val lines: BookText) : PagedView(ctx) {
     private class Pos(val p: Int, val l: Int)
     private class Seg(val lay: StaticLayout, val l0: Int, val l1: Int, val y: Float)
 
-    var onCenterTap: (() -> Unit)? = null
-    var onTurn: (() -> Unit)? = null
     var onCounted: (() -> Unit)? = null
     var animEnabled = true
 
@@ -56,7 +51,6 @@ internal class PageView(ctx: Context, private val lines: BookText) : View(ctx) {
     private var pendP = 0
     private var pendOff = 0
     private var bg = Ui.color(context, R.color.page_light_bg)
-    private var downX = 0f
 
     @Volatile
     private var countGen = 0
@@ -403,7 +397,7 @@ internal class PageView(ctx: Context, private val lines: BookText) : View(ctx) {
         a.start()
     }
 
-    fun next() {
+    override fun next() {
         if (n == 0 || nextP >= n) return
         finishAnim()
         val old = segs
@@ -414,7 +408,7 @@ internal class PageView(ctx: Context, private val lines: BookText) : View(ctx) {
         onTurn?.invoke()
     }
 
-    fun prev() {
+    override fun prev() {
         if (n == 0) return
         finishAnim()
         val pos: Pos
@@ -447,25 +441,32 @@ internal class PageView(ctx: Context, private val lines: BookText) : View(ctx) {
             drawSegs(c, segs)
         } else {
             val w = width.toFloat()
+            val distance = if (vertical) height.toFloat() else w
             val under: List<Seg>
             val top: List<Seg>
             val x: Float
             if (animDir > 0) {
                 under = segs
                 top = oldSegs
-                x = -w * animT
+                x = -distance * animT
             } else {
                 under = oldSegs
                 top = segs
-                x = -w * (1f - animT)
+                x = -distance * (1f - animT)
             }
             drawSegs(c, under)
             c.save()
-            c.translate(x, 0f)
+            if (vertical) c.translate(0f, x) else c.translate(x, 0f)
             c.drawRect(0f, 0f, w, height.toFloat(), bgPaint)
             drawSegs(c, top)
-            c.translate(w, 0f)
-            c.drawRect(0f, 0f, shadowW, height.toFloat(), shadowPaint)
+            if (vertical) {
+                c.translate(0f, height.toFloat())
+                c.rotate(90f)
+                c.drawRect(0f, -w, shadowW, 0f, shadowPaint)
+            } else {
+                c.translate(w, 0f)
+                c.drawRect(0f, 0f, shadowW, height.toFloat(), shadowPaint)
+            }
             c.restore()
         }
         if (n > 0) {
@@ -474,23 +475,4 @@ internal class PageView(ctx: Context, private val lines: BookText) : View(ctx) {
         }
     }
 
-    override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.action == MotionEvent.ACTION_DOWN) {
-            downX = e.x
-        } else if (e.action == MotionEvent.ACTION_UP) {
-            val dx = e.x - downX
-            if (abs(dx) > 60 * d) {
-                if (dx < 0) next() else prev()
-            } else if (e.x < width / 3f) prev()
-            else if (e.x > width * 2f / 3f) next()
-            else performClick()
-        }
-        return true
-    }
-
-    override fun performClick(): Boolean {
-        super.performClick()
-        onCenterTap?.invoke()
-        return true
-    }
 }

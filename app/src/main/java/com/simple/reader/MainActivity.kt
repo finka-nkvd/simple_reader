@@ -26,6 +26,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var pal: Ui.Pal
     private lateinit var prefs: SharedPreferences
     private lateinit var sortLabel: TextView
+    private var resumeLastBook = false
     private val sortNames by lazy { resources.getStringArray(R.array.library_sort_options) }
     private val bookPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::importBooks)
     private val backupSaver = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
@@ -37,6 +38,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
+        resumeLastBook = s == null
         prefs = getSharedPreferences("r", 0)
         pal = Ui.pal(this)
         Ui.bars(this, pal.bg, pal.dark)
@@ -135,11 +137,7 @@ class MainActivity : ComponentActivity() {
         lv.setPadding(0, 0, 0, pad)
         adapter = LibraryAdapter(this, prefs, pal)
         lv.adapter = adapter
-        lv.setOnItemClickListener { _, _, i, _ ->
-            val it = Intent(this, ReaderActivity::class.java)
-            it.putExtra("id", books[i].id)
-            startActivity(it)
-        }
+        lv.setOnItemClickListener { _, _, i, _ -> openBook(books[i]) }
         lv.setOnItemLongClickListener { _, _, i, _ ->
             val b = books[i]
             AlertDialog.Builder(this)
@@ -162,6 +160,22 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refresh()
+        if (resumeLastBook) {
+            resumeLastBook = false
+            books.asSequence()
+                .map { it to prefs.getLong("lo_${it.id}", 0L) }
+                .filter { (book, opened) ->
+                    opened > 0 && Store.file(this, book.id, book.format).isFile
+                }
+                .maxByOrNull { it.second }
+                ?.let { openBook(it.first) }
+        }
+    }
+
+    private fun openBook(book: Book) {
+        startActivity(Intent(this, ReaderActivity::class.java)
+            .putExtra("id", book.id)
+            .putExtra("format", book.format.extension))
     }
 
     private fun refresh() {

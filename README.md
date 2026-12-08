@@ -2,7 +2,9 @@
 
 the simplest book reader that looks and works good i could think of
 
-reads fb2, epub, txt, md, html and docx
+reads fb2, epub, txt, md, html, docx and pdf. opens jpeg, png and webp images
+
+tap the center to open the reader menu and switch between horizontal and vertical page turns
 
 ## build
 

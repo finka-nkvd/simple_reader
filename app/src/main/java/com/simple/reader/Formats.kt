@@ -15,7 +15,8 @@ import java.io.FileOutputStream
 
 object Formats {
     private val ws = Regex("\\s+")
-    private val known = setOf("zip", "fb2", "epub", "txt", "html", "htm", "xhtml", "docx", "md")
+    private val known = setOf("zip", "fb2", "epub", "txt", "html", "htm", "xhtml", "docx", "md",
+        "pdf", "jpg", "jpeg", "png", "webp")
     private val unsupported = setOf("pdf", "doc", "mobi", "azw", "azw3", "djvu", "djv", "rtf", "chm", "prc", "odt")
     private val blockTags = hashSetOf(
         "p", "div", "br", "li", "tr", "table", "ul", "ol", "dd", "dt", "blockquote", "section",

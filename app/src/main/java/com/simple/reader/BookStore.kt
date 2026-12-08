@@ -11,10 +11,20 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
 
-class Book(val id: String, val title: String, val author: String, val added: Long = 0L)
+enum class BookFormat(val extension: String) {
+    TEXT("txt"), PDF("pdf"), IMAGE("img");
+
+    companion object {
+        fun fromExtension(value: String) = values().firstOrNull { it.extension == value } ?: TEXT
+    }
+}
+
+class Book(val id: String, val title: String, val author: String, val added: Long = 0L,
+    val format: BookFormat = BookFormat.TEXT)
 
 object Store {
-    fun file(c: Context, id: String) = File(c.filesDir, "$id.txt")
+    fun file(c: Context, id: String, format: BookFormat = BookFormat.TEXT) =
+        File(c.filesDir, "$id.${format.extension}")
     fun cover(c: Context, id: String) = File(c.filesDir, "$id.jpg")
     private fun index(c: Context) = File(c.filesDir, "index.json")
 
@@ -27,8 +37,9 @@ object Store {
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
                 var added = o.optLong("d", 0L)
-                if (added <= 0L) added = file(c, o.getString("id")).lastModified()
-                out.add(Book(o.getString("id"), o.getString("t"), o.getString("a"), added))
+                val format = BookFormat.fromExtension(o.optString("f"))
+                if (added <= 0L) added = file(c, o.getString("id"), format).lastModified()
+                out.add(Book(o.getString("id"), o.getString("t"), o.getString("a"), added, format))
             }
         } catch (e: Exception) {
         }
@@ -37,7 +48,11 @@ object Store {
 
     fun toJson(l: List<Book>): String {
         val a = JSONArray()
-        for (b in l) a.put(JSONObject().put("id", b.id).put("t", b.title).put("a", b.author).put("d", b.added))
+        for (b in l) {
+            val item = JSONObject().put("id", b.id).put("t", b.title).put("a", b.author).put("d", b.added)
+            if (b.format != BookFormat.TEXT) item.put("f", b.format.extension)
+            a.put(item)
+        }
         return a.toString()
     }
 
@@ -46,7 +61,8 @@ object Store {
         val a = JSONArray(s)
         for (i in 0 until a.length()) {
             val o = a.getJSONObject(i)
-            out.add(Book(o.getString("id"), o.getString("t"), o.optString("a", ""), o.optLong("d", 0L)))
+            out.add(Book(o.getString("id"), o.getString("t"), o.optString("a", ""),
+                o.optLong("d", 0L), BookFormat.fromExtension(o.optString("f"))))
         }
         return out
     }
@@ -74,9 +90,11 @@ object Store {
 
     @Synchronized
     fun delete(c: Context, id: String) {
-        file(c, id).delete()
+        val books = list(c)
+        val book = books.firstOrNull { it.id == id } ?: return
+        save(c, books.filter { it.id != id })
+        file(c, id, book.format).delete()
         cover(c, id).delete()
-        save(c, list(c).filter { it.id != id })
     }
 
     private fun displayName(c: Context, uri: Uri): String {
@@ -105,22 +123,45 @@ object Store {
             ins.use { i ->
                 BoundedOutput(FileOutputStream(tmp), 64 * MIB, c.cacheDir).use { o -> i.copyTo(o, 65536) }
             }
-            val output = BoundedOutput(FileOutputStream(out), 64 * MIB, stage)
-            val meta = BufferedWriter(OutputStreamWriter(output, Charsets.UTF_8), 65536).use { w ->
-                Formats.convert(c, tmp, name, w, cov)
+            val mime = runCatching { c.contentResolver.getType(uri) }.getOrNull()
+            val format = MediaPages.detect(tmp, name, mime)
+            val meta = if (format == BookFormat.TEXT) {
+                val output = BoundedOutput(FileOutputStream(out), 64 * MIB, stage)
+                BufferedWriter(OutputStreamWriter(output, Charsets.UTF_8), 65536).use { w ->
+                    Formats.convert(c, tmp, name, w, cov)
+                }
+            } else {
+                val document = try {
+                    MediaPages.open(tmp, format)
+                } catch (_: SecurityException) {
+                    return c.getString(R.string.book_open_failed)
+                } catch (_: java.io.IOException) {
+                    return c.getString(R.string.book_open_failed)
+                }
+                document.use {
+                    if (it.count == 0) return c.getString(R.string.file_empty)
+                    val thumbnail = it.render(0, 240, 320)
+                    try {
+                        FileOutputStream(cov).use { thumbnail.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) }
+                    } finally {
+                        thumbnail.recycle()
+                    }
+                }
+                "" to ""
             }
-            if (out.length() == 0L) {
+            val converted = if (format == BookFormat.TEXT) out else tmp
+            if (converted.length() == 0L) {
                 return c.getString(R.string.file_empty)
             }
             val title = if (meta.first.isBlank()) Formats.baseName(c, name) else meta.first
             synchronized(this) {
-                val publishedText = file(c, id)
+                val publishedText = file(c, id, format)
                 val publishedCover = cover(c, id)
-                check(out.renameTo(publishedText))
+                check(converted.renameTo(publishedText))
                 try {
                     if (cov.exists()) check(cov.renameTo(publishedCover))
                     val l = list(c)
-                    l.add(0, Book(id, title, meta.second, System.currentTimeMillis()))
+                    l.add(0, Book(id, title, meta.second, System.currentTimeMillis(), format))
                     save(c, l)
                 } catch (e: Exception) {
                     publishedText.delete()

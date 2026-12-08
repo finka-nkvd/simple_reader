@@ -5,7 +5,7 @@
     <string name="library_title">Библиотека</string>
     <string name="library_sort">Сортировка</string>
     <string name="library_add">+ Книга</string>
-    <string name="library_empty">Нажмите «+ Книга» и выберите файлы: fb2, epub, txt, docx, html</string>
+    <string name="library_empty">Нажмите «+ Книга» и выберите книгу, PDF или изображение</string>
     <string name="library_delete_question">Удалить «%1$s»?</string>
     <string name="library_sort_label">Сортировка: %1$s ▾</string>
     <string name="library_total">Всего прочитано: %1$s</string>
@@ -39,6 +39,11 @@
     <string name="hours_minutes">%1$d ч %2$d мин</string>
     <string name="reader_counting">Считаю страницы…</string>
     <string name="reader_pages">Страница %1$d из %2$d · осталось %3$d</string>
+    <string name="reader_turn_horizontal">Листание слева направо</string>
+    <string name="reader_turn_vertical">Листание сверху вниз</string>
+    <string name="reader_go_to_page">Перейти к странице</string>
+    <string name="reader_page_range">Введите номер от 1 до %1$d</string>
+    <string name="reader_page_failed">Не удалось отобразить страницу</string>
     <string name="reader_stats">%1$s\nЭта книга: %2$s  •  Всего: %3$s</string>
     <string name="smaller_font">A−</string>
     <string name="larger_font">A+</string>
