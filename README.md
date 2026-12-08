@@ -2,23 +2,26 @@
 
 the simplest book reader that looks and works good i could think of
 
-## Сборка
+reads fb2, epub, txt, md, html and docx
 
-Для сборки нужны JDK 17, Gradle 8.7 и Android SDK 34.
+## build
 
-`gradle assembleDebug -PreaderTestInstall=true` собирает отдельное тестовое
-приложение с ID `com.simple.reader.test`.
+needs jdk 17, gradle 8.7 and android sdk 34
 
-`gradle lintRelease assembleRelease` проверяет релиз и собирает неподписанный APK.
-Для подписания задайте переменные окружения `READER_KEYSTORE` (абсолютный путь
-к хранилищу), `READER_STORE_PASSWORD`, `READER_KEY_ALIAS` и `READER_KEY_PASSWORD`.
-Для обновления установленной версии необходим совместимый ключ подписи.
+`gradle assembleDebug` builds the app
 
-## Лимиты импорта
+`gradle assembleDebug -PreaderTestInstall=true` builds a separate test app
 
-Книга на входе и её подготовленный текст ограничены 64 МиБ каждый.
-Для архивов действует лимит 10 000 записей, 64 МиБ несжатых данных на запись
-и 256 МиБ несжатых данных суммарно. Для записи на накопитель приложение
-проверяет наличие как минимум 16 МиБ свободного места сверх записываемого блока.
-XML с текстом FB2 или DOCX ограничен 16 МиБ.
-При отказе временные файлы текущего импорта удаляются.
+`gradle lintRelease assembleRelease` checks and builds release
+
+release is unsigned unless all four signing variables are set:
+`READER_KEYSTORE`, `READER_STORE_PASSWORD`, `READER_KEY_ALIAS`,
+`READER_KEY_PASSWORD`
+
+## import limits
+
+books and converted text: 64 mib each
+
+archives: 10,000 files, 64 mib per file, 256 mib total
+
+fb2 and docx xml: 16 mib
