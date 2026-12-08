@@ -3,21 +3,15 @@ package com.simple.reader
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.LruCache
-import org.json.JSONArray
-import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.BufferedInputStream
-import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.io.Reader
 import java.io.Writer
 import java.nio.ByteBuffer
@@ -25,120 +19,11 @@ import java.nio.CharBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 
-class Book(val id: String, val title: String, val author: String, val added: Long = 0L)
-
-object Store {
-    fun file(c: Context, id: String) = File(c.filesDir, "$id.txt")
-    fun cover(c: Context, id: String) = File(c.filesDir, "$id.jpg")
-    private fun index(c: Context) = File(c.filesDir, "index.json")
-
-    @Synchronized
-    fun list(c: Context): MutableList<Book> {
-        val out = mutableListOf<Book>()
-        try {
-            val f = index(c)
-            if (!f.exists()) return out
-            val a = JSONArray(f.readText())
-            for (i in 0 until a.length()) {
-                val o = a.getJSONObject(i)
-                var added = o.optLong("d", 0L)
-                if (added <= 0L) added = file(c, o.getString("id")).lastModified()
-                out.add(Book(o.getString("id"), o.getString("t"), o.getString("a"), added))
-            }
-        } catch (e: Exception) {
-        }
-        return out
-    }
-
-    fun toJson(l: List<Book>): String {
-        val a = JSONArray()
-        for (b in l) a.put(JSONObject().put("id", b.id).put("t", b.title).put("a", b.author).put("d", b.added))
-        return a.toString()
-    }
-
-    fun parse(s: String): List<Book> {
-        val out = mutableListOf<Book>()
-        val a = JSONArray(s)
-        for (i in 0 until a.length()) {
-            val o = a.getJSONObject(i)
-            out.add(Book(o.getString("id"), o.getString("t"), o.optString("a", ""), o.optLong("d", 0L)))
-        }
-        return out
-    }
-
-    @Synchronized
-    fun merge(c: Context, add: List<Book>) {
-        val l = list(c)
-        val have = l.map { it.id }.toHashSet()
-        for (b in add) if (b.id !in have) l.add(b)
-        save(c, l)
-    }
-
-    @Synchronized
-    private fun save(c: Context, l: List<Book>) {
-        index(c).writeText(toJson(l))
-    }
-
-    @Synchronized
-    fun delete(c: Context, id: String) {
-        file(c, id).delete()
-        cover(c, id).delete()
-        save(c, list(c).filter { it.id != id })
-    }
-
-    private fun displayName(c: Context, uri: Uri): String {
-        try {
-            c.contentResolver.query(uri, null, null, null, null)?.use {
-                if (it.moveToFirst()) {
-                    val i = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (i >= 0) return it.getString(i) ?: ""
-                }
-            }
-        } catch (e: Exception) {
-        }
-        return uri.lastPathSegment ?: "book"
-    }
-
-    fun import(c: Context, uri: Uri): String? {
-        val id = System.nanoTime().toString()
-        val out = file(c, id)
-        val cov = cover(c, id)
-        val tmp = File(c.cacheDir, "imp_$id")
-        try {
-            val name = displayName(c, uri)
-            val ins = c.contentResolver.openInputStream(uri) ?: return "не удалось открыть файл"
-            ins.use { i -> FileOutputStream(tmp).use { o -> i.copyTo(o, 65536) } }
-            var meta = Pair("", "")
-            BufferedWriter(OutputStreamWriter(FileOutputStream(out), "UTF-8"), 65536).use { w ->
-                meta = Formats.convert(tmp, name, w, cov)
-            }
-            if (out.length() == 0L) {
-                out.delete()
-                cov.delete()
-                return "в файле не найден текст"
-            }
-            val title = if (meta.first.isBlank()) Formats.baseName(name) else meta.first
-            synchronized(this) {
-                val l = list(c)
-                l.add(0, Book(id, title, meta.second, System.currentTimeMillis()))
-                save(c, l)
-            }
-            return null
-        } catch (e: Throwable) {
-            out.delete()
-            cov.delete()
-            return e.javaClass.simpleName + ": " + e.message
-        } finally {
-            tmp.delete()
-        }
-    }
-}
-
 private val wsRe = Regex("\\s+")
 
 fun parseFb2(input: InputStream, w: Writer, coverOut: File): Pair<String, String> {
     val p = XmlPullParserFactory.newInstance().newPullParser()
-    p.setInput(openReader(input, true))
+    p.setInput(openReader(BoundedInput(input, MAX_XML_BYTES), true))
     var title = ""
     var first = ""
     var last = ""
@@ -194,7 +79,12 @@ fun parseFb2(input: InputStream, w: Writer, coverOut: File): Pair<String, String
                 }
             }
         } else if (ev == XmlPullParser.TEXT) {
-            if (inP) sb.append(p.text) else if (meta != 0) tb.append(p.text) else if (binMatch) bin.append(p.text)
+            when {
+                inP -> sb.append(p.text)
+                meta != 0 -> tb.append(p.text)
+                binMatch -> bin.append(p.text)
+            }
+            if (sb.length > 4 * MIB || tb.length > MIB || bin.length > 8 * MIB) throw ImportLimitException()
         } else if (ev == XmlPullParser.END_TAG) {
             when (p.name) {
                 "first-name" -> if (meta == 2) { first = tb.toString().trim(); meta = 0 }
@@ -243,14 +133,15 @@ fun saveCoverBytes(bytes: ByteArray, out: File) {
         val o = BitmapFactory.Options()
         o.inJustDecodeBounds = true
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-        if (o.outWidth <= 0) return
+        if (o.outWidth <= 0 || o.outHeight <= 0) return
         var sample = 1
-        while (o.outWidth / (sample * 2) >= 240) sample *= 2
+        while (maxOf(o.outWidth, o.outHeight) / sample > 480) sample *= 2
         val o2 = BitmapFactory.Options()
         o2.inSampleSize = sample
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o2) ?: return
-        val w = 160
-        val h = (bmp.height * w / bmp.width).coerceAtLeast(1)
+        val scale = minOf(160f / bmp.width, 480f / bmp.height)
+        val w = (bmp.width * scale).toInt().coerceAtLeast(1)
+        val h = (bmp.height * scale).toInt().coerceAtLeast(1)
         val sc = Bitmap.createScaledBitmap(bmp, w, h, true)
         FileOutputStream(out).use { sc.compress(Bitmap.CompressFormat.JPEG, 80, it) }
     } catch (e: Throwable) {

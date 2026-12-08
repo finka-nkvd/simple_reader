@@ -4,7 +4,6 @@ import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
@@ -19,7 +18,7 @@ import android.view.View
 import android.view.animation.DecelerateInterpolator
 import kotlin.math.abs
 
-class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
+internal class PageView(ctx: Context, private val lines: BookText) : View(ctx) {
     private class Pos(val p: Int, val l: Int)
     private class Seg(val lay: StaticLayout, val l0: Int, val l1: Int, val y: Float)
 
@@ -39,7 +38,7 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
     private val bgPaint = Paint()
     private val shadowW = 18 * d
     private val shadowPaint = Paint().also {
-        it.shader = LinearGradient(0f, 0f, shadowW, 0f, 0x55000000, 0x00000000, Shader.TileMode.CLAMP)
+        it.shader = LinearGradient(0f, 0f, shadowW, 0f, Ui.color(context, R.color.page_shadow), Ui.color(context, android.R.color.transparent), Shader.TileMode.CLAMP)
     }
     private val cache = LruCache<Int, StaticLayout>(40)
     private val history = ArrayList<Pos>()
@@ -56,7 +55,7 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
     private var th = 0
     private var pendP = 0
     private var pendOff = 0
-    private var bg = Color.WHITE
+    private var bg = Ui.color(context, R.color.page_light_bg)
     private var downX = 0f
 
     @Volatile
@@ -82,7 +81,7 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
         if (nextP >= n) return 100
         val pi = pageInfo()
         if (pi != null && pi[1] > 1) return ((pi[0] - 1) * 100 / (pi[1] - 1)).coerceIn(0, 99)
-        if (segs.isEmpty() || tw <= 0) return (curP * 100 / n).coerceIn(0, 99)
+        if (segs.isEmpty() || tw <= 0) return (curP * 100L / n).toInt().coerceIn(0, 99)
         val lc = maxOf(1, layoutFor(curP).lineCount)
         return ((curP + curL.toFloat() / lc) * 100f / n).toInt().coerceIn(0, 99)
     }
@@ -90,14 +89,14 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
     /** Цвета: dark — тёмная тема, warm 0..1 — насколько «тёплая» (жёлтая) подсветка для глаз. */
     fun setColors(dark: Boolean, warm: Float) {
         val ev = ArgbEvaluator()
-        fun mix(a: String, b: String): Int =
-            ev.evaluate(warm, Color.parseColor(a), Color.parseColor(b)) as Int
-        bg = if (dark) mix("#121212", "#1B1610") else mix("#FAF6EE", "#F3E3BC")
-        val fg = if (dark) mix("#BDBDBD", "#CDB48A") else mix("#222222", "#3A2E1A")
+        fun mix(a: Int, b: Int): Int =
+            ev.evaluate(warm, Ui.color(context, a), Ui.color(context, b)) as Int
+        bg = if (dark) mix(R.color.page_dark_bg, R.color.page_dark_warm_bg) else mix(R.color.page_light_bg, R.color.page_light_warm_bg)
+        val fg = if (dark) mix(R.color.page_dark_text, R.color.page_dark_warm_text) else mix(R.color.page_light_text, R.color.page_light_warm_text)
         bgPaint.color = bg
         paint.color = fg
         hPaint.color = fg
-        fPaint.color = if (dark) mix("#777777", "#8A7556") else mix("#999999", "#8C7A55")
+        fPaint.color = if (dark) mix(R.color.page_dark_footer, R.color.page_dark_warm_footer) else mix(R.color.page_light_footer, R.color.page_light_warm_footer)
         invalidate()
     }
 
@@ -177,7 +176,8 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
     private fun applyPending() {
         history.clear()
         val p = pendP.coerceIn(0, n - 1)
-        val l = layoutFor(p).getLineForOffset(pendOff.coerceAtLeast(0))
+        val layout = layoutFor(p)
+        val l = layout.getLineForOffset(pendOff.coerceIn(0, layout.text.length))
         layoutPage(p, l)
         invalidate()
     }
@@ -197,20 +197,25 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
         if (n > 0) applyPending()
     }
 
-    private fun isHead(p: Int) = lines[p].startsWith("#")
+    private fun isHead(p: Int) = !lines.isContinuation(p) && lines[p].startsWith("#")
 
     private fun layoutFor(p: Int): StaticLayout {
         cache.get(p)?.let { return it }
         val s = lines[p]
-        val lay = if (s.startsWith("#"))
+        val lay = if (isHead(p))
             StaticLayout(s.trimStart('#'), hPaint, tw, Layout.Alignment.ALIGN_CENTER, 1.15f, 0f, false)
         else
-            StaticLayout("\u2003\u2003" + s, paint, tw, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false)
+            StaticLayout(if (lines.isContinuation(p)) s else "\u2003\u2003" + s,
+                paint, tw, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false)
         cache.put(p, lay)
         return lay
     }
 
-    private fun gap(p: Int) = if (isHead(p)) paint.textSize * 0.9f else paint.textSize * 0.3f
+    private fun gap(p: Int) = when {
+        lines.isContinuation(p) -> 0f
+        isHead(p) -> paint.textSize * 0.9f
+        else -> paint.textSize * 0.3f
+    }
 
     private fun layoutPage(sp: Int, sl: Int) {
         curP = sp
@@ -308,8 +313,8 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
             val hp = TextPaint(Paint.ANTI_ALIAS_FLAG)
             hp.typeface = Typeface.DEFAULT_BOLD
             hp.textSize = hs
-            val starts = ArrayList<Long>()
-            starts.add(0L)
+            var starts = LongArray(1024)
+            var count = 1
             var para = 0
             var line = 0
             var y = 0f
@@ -321,24 +326,27 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
                     cancelled = true
                     break
                 }
-                val s = lines[para]
-                val isH = s.startsWith("#")
+                val continuation = lines.isContinuation(para)
+                val isH = isHead(para)
                 if (layPara != para) {
+                    val s = lines[para]
                     lay = if (isH)
                         StaticLayout(s.trimStart('#'), hp, w, Layout.Alignment.ALIGN_CENTER, 1.15f, 0f, false)
                     else
-                        StaticLayout("\u2003\u2003" + s, p, w, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false)
+                        StaticLayout(if (continuation) s else "\u2003\u2003" + s,
+                            p, w, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false)
                     layPara = para
                 }
                 val ly = lay!!
-                if (line == 0 && y > 0f) y += if (isH) ts * 0.9f else ts * 0.3f
+                if (!continuation && line == 0 && y > 0f) y += if (isH) ts * 0.9f else ts * 0.3f
                 val top = ly.getLineTop(line)
                 var l = line
                 while (l < ly.lineCount && y + (ly.getLineBottom(l) - top) <= h) l++
                 if (l == line && y == 0f) l = line + 1
                 if (l > line) y += (ly.getLineBottom(l - 1) - top)
                 if (l < ly.lineCount) {
-                    starts.add(key(para, l))
+                    if (count == starts.size) starts = starts.copyOf(starts.size * 2)
+                    starts[count++] = key(para, l)
                     y = 0f
                     line = l
                 } else {
@@ -347,7 +355,7 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
                 }
             }
             if (!cancelled) {
-                val arr = starts.toLongArray()
+                val arr = starts.copyOf(count)
                 post {
                     if (gen == countGen) {
                         pageStarts = arr
@@ -358,6 +366,12 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
         }
         t.priority = Thread.MIN_PRIORITY
         t.start()
+    }
+
+    override fun onDetachedFromWindow() {
+        countGen++
+        finishAnim()
+        super.onDetachedFromWindow()
     }
 
     private fun finishAnim() {
@@ -455,7 +469,8 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
             c.restore()
         }
         if (n > 0) {
-            c.drawText("${percent()}%", (width - padX).toFloat(), height - 8 * d, fPaint)
+            c.drawText(context.getString(R.string.progress_percent, percent()),
+                (width - padX).toFloat(), height - 8 * d, fPaint)
         }
     }
 
@@ -468,8 +483,14 @@ class PageView(ctx: Context, private val lines: List<String>) : View(ctx) {
                 if (dx < 0) next() else prev()
             } else if (e.x < width / 3f) prev()
             else if (e.x > width * 2f / 3f) next()
-            else onCenterTap?.invoke()
+            else performClick()
         }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        onCenterTap?.invoke()
         return true
     }
 }

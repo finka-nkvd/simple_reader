@@ -57,26 +57,26 @@ object Marks {
 
 object Toc {
     /** Содержание строится из строк с префиксом '#' (число '#' = уровень). Подряд идущие заголовки одного уровня склеиваются. */
-    fun build(lines: List<String>): List<Head> {
+    internal fun build(lines: BookText): List<Head> {
         val out = ArrayList<Head>()
         var i = 0
         val n = lines.size
-        while (i < n) {
+        while (i < n && out.size < 10000 && !Thread.currentThread().isInterrupted) {
             val s = lines[i]
-            if (!s.startsWith("#")) {
+            if (lines.isContinuation(i) || !s.startsWith("#")) {
                 i++
                 continue
             }
             val lv = level(s)
-            val sb = StringBuilder(s.substring(lv).trim())
+            val sb = StringBuilder(s.substring(lv).trim().take(512))
             var j = i + 1
             while (j < n) {
                 val s2 = lines[j]
-                if (!s2.startsWith("#") || level(s2) != lv) break
+                if (lines.isContinuation(j) || !s2.startsWith("#") || level(s2) != lv) break
                 val t = s2.substring(lv).trim()
-                if (t.isNotEmpty()) {
+                if (t.isNotEmpty() && sb.length < 512) {
                     if (sb.isNotEmpty()) sb.append(' ')
-                    sb.append(t)
+                    sb.append(t.take(512 - sb.length))
                 }
                 j++
             }
@@ -129,10 +129,10 @@ object NavUi {
         val d = a.resources.displayMetrics.density
         val box = LinearLayout(a)
         box.orientation = LinearLayout.VERTICAL
-        box.addView(titleView(a, pal, "Содержание"))
+        box.addView(titleView(a, pal, a.getString(R.string.contents)))
         val dialog = dlg(a, pal, box)
         if (heads.isEmpty()) {
-            box.addView(msgView(a, pal, "В этой книге нет содержания: в файле не найдено заголовков глав."))
+            box.addView(msgView(a, pal, a.getString(R.string.contents_empty)))
         } else {
             var cur = -1
             for (i in heads.indices) {
@@ -177,7 +177,7 @@ object NavUi {
         val et = EditText(a)
         et.setText(initial)
         et.setSelection(et.text.length)
-        et.hint = "Название (можно оставить пустым)"
+        et.setHint(R.string.mark_hint)
         et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         et.setSingleLine(true)
         et.filters = arrayOf(InputFilter.LengthFilter(60))
@@ -188,14 +188,14 @@ object NavUi {
             .setTitle(title)
             .setView(box)
             .setPositiveButton(ok) { _, _ -> onOk(et.text.toString().trim()) }
-            .setNegativeButton("Отмена", null)
+            .setNegativeButton(android.R.string.cancel, null)
             .create()
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         dialog.show()
     }
 
     /** Диалог создания закладки: имя необязательно. */
-    fun askNewMark(a: Activity, onOk: (String) -> Unit) = ask(a, "Новая закладка", "", "Добавить", onOk)
+    fun askNewMark(a: Activity, onOk: (String) -> Unit) = ask(a, a.getString(R.string.mark_new), "", a.getString(R.string.mark_add), onOk)
 
     /** Список закладок. list изменяется на месте; onChange вызывается после переименования/удаления. */
     fun showMarks(
@@ -205,9 +205,9 @@ object NavUi {
         val d = a.resources.displayMetrics.density
         val box = LinearLayout(a)
         box.orientation = LinearLayout.VERTICAL
-        box.addView(titleView(a, pal, "Закладки"))
+        box.addView(titleView(a, pal, a.getString(R.string.marks)))
         val dialog = dlg(a, pal, box)
-        val emptyMsg = msgView(a, pal, "Закладок пока нет. Нажмите «+ Закладка» на панели, чтобы добавить текущую страницу.")
+        val emptyMsg = msgView(a, pal, a.getString(R.string.mark_empty))
         val maxH = listHeight(a)
         val lv = object : ListView(a) {
             override fun onMeasure(w: Int, h: Int) {
@@ -226,9 +226,9 @@ object NavUi {
         fun menu(i: Int) {
             val m = list[i]
             AlertDialog.Builder(a)
-                .setItems(arrayOf("Переименовать", "Удалить")) { _, which ->
+                .setItems(R.array.mark_options) { _, which ->
                     if (which == 0) {
-                        ask(a, "Название закладки", m.name, "OK") { nm ->
+                        ask(a, a.getString(R.string.mark_name), m.name, a.getString(android.R.string.ok)) { nm ->
                             val k = list.indexOf(m)
                             if (k >= 0) {
                                 list[k] = Mark(m.p, m.o, nm, m.snip)
@@ -240,7 +240,7 @@ object NavUi {
                         list.remove(m)
                         onChange(list)
                         sync()
-                        Toast.makeText(a, "Закладка удалена", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(a, R.string.mark_deleted, Toast.LENGTH_SHORT).show()
                     }
                 }
                 .show()
@@ -275,7 +275,7 @@ object NavUi {
                     col.addView(sn)
                     r.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
                     val more = TextView(a)
-                    more.text = "⋮"
+                    more.setText(R.string.more)
                     more.textSize = 22f
                     more.gravity = Gravity.CENTER
                     more.setTextColor(pal.sub)
@@ -286,7 +286,7 @@ object NavUi {
                 val col = row.getChildAt(0) as LinearLayout
                 val t = col.getChildAt(0) as TextView
                 if (m.name.isBlank()) {
-                    t.text = "Закладка"
+                    t.setText(R.string.mark_label)
                     t.setTextColor(pal.sub)
                 } else {
                     t.text = m.name
@@ -314,7 +314,7 @@ object NavUi {
         box.addView(emptyMsg)
         box.addView(lv, LinearLayout.LayoutParams(-1, -2))
         val hint = TextView(a)
-        hint.text = "⋮ или долгое нажатие — переименовать, удалить"
+        hint.setText(R.string.mark_menu)
         hint.textSize = 11f
         hint.setTextColor(pal.sub)
         hint.setPadding((14 * d).toInt(), (6 * d).toInt(), (14 * d).toInt(), (12 * d).toInt())

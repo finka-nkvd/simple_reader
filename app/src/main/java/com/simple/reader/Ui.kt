@@ -2,7 +2,6 @@ package com.simple.reader
 
 import android.app.Activity
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -12,16 +11,20 @@ import android.view.WindowManager
 import android.widget.TextView
 
 object Ui {
-    class Pal(val dark: Boolean) {
-        val bg = Color.parseColor(if (dark) "#0F0F10" else "#F4F1EA")
-        val surface = Color.parseColor(if (dark) "#1C1C1E" else "#FFFFFF")
-        val text = Color.parseColor(if (dark) "#E6E6E6" else "#1E1E1E")
-        val sub = Color.parseColor(if (dark) "#8E8E93" else "#7A7A7A")
-        val chip = Color.parseColor(if (dark) "#2C2C2E" else "#E6E2D8")
-        val accent = Color.parseColor(if (dark) "#5C8FDC" else "#3B6FB6")
+    class Pal(context: Context, val dark: Boolean) {
+        val bg = color(context, if (dark) R.color.library_dark_bg else R.color.library_light_bg)
+        val surface = color(context, if (dark) R.color.library_dark_surface else R.color.library_light_surface)
+        val text = color(context, if (dark) R.color.library_dark_text else R.color.library_light_text)
+        val sub = color(context, if (dark) R.color.library_dark_sub else R.color.library_light_sub)
+        val chip = color(context, if (dark) R.color.library_dark_chip else R.color.library_light_chip)
+        val accent = color(context, if (dark) R.color.library_dark_accent else R.color.library_light_accent)
     }
 
-    fun pal(c: Context) = Pal(c.getSharedPreferences("r", 0).getBoolean("dark", false))
+    @Suppress("DEPRECATION")
+    fun color(context: Context, resource: Int) =
+        if (Build.VERSION.SDK_INT >= 23) context.getColor(resource) else context.resources.getColor(resource)
+
+    fun pal(c: Context) = Pal(c, c.getSharedPreferences("r", 0).getBoolean("dark", false))
 
     fun round(color: Int, r: Float): GradientDrawable {
         val g = GradientDrawable()
@@ -43,11 +46,12 @@ object Ui {
         return t
     }
 
-    fun fmt(ms: Long): String {
+    fun fmt(context: Context, ms: Long): String {
         val m = ms / 60000
-        if (m <= 0) return if (ms > 0) "меньше минуты" else "0 мин"
+        if (m <= 0 && ms > 0) return context.getString(R.string.minutes_less)
         val h = m / 60
-        return if (h > 0) "$h ч ${m % 60} мин" else "$m мин"
+        return if (h > 0) context.getString(R.string.hours_minutes, h, m % 60)
+        else context.getString(R.string.minutes, m)
     }
 
     fun bars(a: Activity, color: Int, dark: Boolean) {

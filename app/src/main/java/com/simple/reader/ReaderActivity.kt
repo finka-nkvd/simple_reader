@@ -2,18 +2,14 @@ package com.simple.reader
 
 import android.app.Activity
 import android.content.SharedPreferences
-import android.content.res.ColorStateList
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 
@@ -21,14 +17,25 @@ class ReaderActivity : Activity() {
     private lateinit var pv: PageView
     private lateinit var prefs: SharedPreferences
     private lateinit var id: String
-    private lateinit var info: TextView
-    private lateinit var panel: LinearLayout
+    private lateinit var panel: ReaderPanel
     private var size = 18f
     private var dark = false
     private var warm = 0f
     private var animOn = true
-    private var last = 0L
-    private var lines: List<String> = emptyList()
+    private lateinit var lines: BookText
+    private lateinit var session: ReadingSession
+    private var resumed = false
+    private var loader: Thread? = null
+    private var contentsLoader: Thread? = null
+    private var contents: List<Head>? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val checkpoint = object : Runnable {
+        override fun run() {
+            saveProgress()
+            if (panel.visibility == View.VISIBLE) updateInfo()
+            handler.postDelayed(this, 5000)
+        }
+    }
 
     private fun applyBright(b: Float) {
         val lp = window.attributes
@@ -36,44 +43,21 @@ class ReaderActivity : Activity() {
         window.attributes = lp
     }
 
-    private fun tick() {
-        val now = SystemClock.elapsedRealtime()
-        if (last > 0) {
-            val dt = minOf(now - last, 180000L)
-            if (dt > 0) {
-                prefs.edit()
-                    .putLong("t_$id", prefs.getLong("t_$id", 0) + dt)
-                    .putLong("t_all", prefs.getLong("t_all", 0) + dt)
-                    .apply()
-            }
-        }
-        last = now
+    private fun saveProgress() {
+        session.save(lines.toSaved(pv.savedPara(), pv.savedOffset()), pv.percent())
+    }
+
+    private fun startSession() {
+        session.resume()
+        handler.postDelayed(checkpoint, 5000)
     }
 
     private fun updateInfo() {
         val pi = pv.pageInfo()
-        val pages = if (pi == null) "Считаю страницы…"
-        else "Страница ${pi[0]} из ${pi[1]} · осталось ${pi[1] - pi[0]}"
-        info.text = pages + "\nЭта книга: " + Ui.fmt(prefs.getLong("t_$id", 0)) +
-            "  •  Всего: " + Ui.fmt(prefs.getLong("t_all", 0))
-    }
-
-    private fun sliderRow(label: String, seek: SeekBar, extra: View?, d: Float): LinearLayout {
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        val lbl = TextView(this)
-        lbl.text = label
-        lbl.textSize = 14f
-        lbl.setTextColor(Color.parseColor("#D0D0D5"))
-        lbl.minWidth = (72 * d).toInt()
-        lbl.setPadding((4 * d).toInt(), 0, (8 * d).toInt(), 0)
-        seek.progressTintList = ColorStateList.valueOf(Color.parseColor("#4C82D6"))
-        seek.thumbTintList = ColorStateList.valueOf(Color.parseColor("#4C82D6"))
-        row.addView(lbl)
-        row.addView(seek, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        if (extra != null) row.addView(extra)
-        return row
+        val pages = if (pi == null) getString(R.string.reader_counting)
+        else getString(R.string.reader_pages, pi[0], pi[1], pi[1] - pi[0])
+        panel.setInfo(getString(R.string.reader_stats, pages, Ui.fmt(this, session.timeForBook),
+            Ui.fmt(this, session.timeForAll)))
     }
 
     override fun onCreate(s: Bundle?) {
@@ -81,29 +65,46 @@ class ReaderActivity : Activity() {
         id = intent.getStringExtra("id") ?: run { finish(); return }
         window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         prefs = getSharedPreferences("r", 0)
-        prefs.edit().putLong("lo_$id", System.currentTimeMillis()).apply()
         size = prefs.getFloat("size", 18f)
         dark = prefs.getBoolean("dark", false)
         warm = prefs.getFloat("warm", 0f)
         animOn = prefs.getBoolean("anim", true)
-        lines = try {
-            Store.file(this, id).readLines()
-        } catch (e: Exception) {
-            emptyList()
-        }
+        setContentView(TextView(this).apply {
+            gravity = Gravity.CENTER
+            setText(R.string.opening_book)
+        })
+        val book = Store.file(this, id)
+        loader = Thread {
+            val text = try {
+                BookText(book)
+            } catch (_: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (text.isNullOrEmpty()) {
+                    Toast.makeText(this, R.string.book_open_failed, Toast.LENGTH_LONG).show()
+                    finish()
+                } else {
+                    lines = text
+                    session = ReadingSession(prefs, id)
+                    showBook()
+                    session.opened()
+                    if (resumed) startSession()
+                }
+            }
+        }.also { it.start() }
+    }
 
-        val d = resources.displayMetrics.density
-        val m = (4 * d).toInt()
-        val chipBg = Color.parseColor("#3A3A3C")
-        val acc = Color.parseColor("#4C82D6")
-
+    private fun showBook() {
         pv = PageView(this, lines)
         pv.keepScreenOn = true
         pv.animEnabled = animOn
         pv.setStyle(size, dark, warm)
-        pv.setPosition(prefs.getInt("p_$id", 0), prefs.getInt("o_$id", 0))
+        val position = lines.toDisplay(session.position)
+        pv.setPosition(position.paragraph, position.offset)
         pv.onTurn = {
-            tick()
+            saveProgress()
             if (panel.visibility == View.VISIBLE) updateInfo()
         }
         pv.onCounted = {
@@ -112,132 +113,42 @@ class ReaderActivity : Activity() {
         Ui.bars(this, pv.bgColor(), dark)
         applyBright(prefs.getFloat("bright", -1f))
 
-        panel = LinearLayout(this)
-        panel.orientation = LinearLayout.VERTICAL
-        panel.setPadding((12 * d).toInt(), (12 * d).toInt(), (12 * d).toInt(), (14 * d).toInt())
-        val bgd = GradientDrawable()
-        bgd.setColor(Color.parseColor("#F0202022"))
-        val r = 18 * d
-        bgd.cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r)
-        panel.background = bgd
-        panel.visibility = View.GONE
-
-        val row1 = LinearLayout(this)
-        row1.orientation = LinearLayout.HORIZONTAL
-        fun mk(text: String, bg: Int): TextView {
-            val t = Ui.chip(this, text, bg, Color.WHITE)
-            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            lp.setMargins(m, 0, m, 0)
-            row1.addView(t, lp)
-            return t
-        }
-        val minus = mk("A−", chipBg)
-        val plus = mk("A+", chipBg)
-        val theme = mk("Тема", chipBg)
-        val animChip = mk("Анимация", if (animOn) acc else chipBg)
-        minus.setOnClickListener {
-            size = (size - 1f).coerceAtLeast(12f)
-            prefs.edit().putFloat("size", size).apply()
-            pv.setStyle(size, dark, warm)
-            updateInfo()
-            pv.ensureCount()
-        }
-        plus.setOnClickListener {
-            size = (size + 1f).coerceAtMost(36f)
-            prefs.edit().putFloat("size", size).apply()
-            pv.setStyle(size, dark, warm)
-            updateInfo()
-            pv.ensureCount()
-        }
-        theme.setOnClickListener {
-            dark = !dark
-            prefs.edit().putBoolean("dark", dark).apply()
-            pv.setColors(dark, warm)
-            Ui.bars(this, pv.bgColor(), dark)
-        }
-        animChip.setOnClickListener {
-            animOn = !animOn
-            prefs.edit().putBoolean("anim", animOn).apply()
-            pv.animEnabled = animOn
-            animChip.background = Ui.round(if (animOn) acc else chipBg, 20 * d)
-        }
-        panel.addView(row1)
-
-        val row2 = LinearLayout(this)
-        row2.orientation = LinearLayout.HORIZONTAL
-        fun mk2(text: String): TextView {
-            val t = Ui.chip(this, text, chipBg, Color.WHITE)
-            t.textSize = 13f
-            t.setPadding((6 * d).toInt(), (9 * d).toInt(), (6 * d).toInt(), (9 * d).toInt())
-            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            lp.setMargins(m, 0, m, 0)
-            row2.addView(t, lp)
-            return t
-        }
-        mk2("Содержание").setOnClickListener { openToc() }
-        mk2("Закладки").setOnClickListener { openMarks() }
-        mk2("+ Закладка").setOnClickListener { addMark() }
-        val lpRow2 = LinearLayout.LayoutParams(-1, -2)
-        lpRow2.topMargin = (8 * d).toInt()
-        panel.addView(row2, lpRow2)
-
-        val seek = SeekBar(this)
-        seek.max = 99
-        val b0 = prefs.getFloat("bright", -1f)
-        seek.progress = if (b0 >= 0f) ((b0 * 100).toInt() - 1).coerceIn(0, 99) else 50
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    val b = (p + 1) / 100f
-                    applyBright(b)
-                    prefs.edit().putFloat("bright", b).apply()
-                }
+        panel = ReaderPanel(
+            this, animOn, prefs.getFloat("bright", -1f), warm,
+            resize = { delta ->
+                size = (size + delta).coerceIn(12f, 36f)
+                prefs.edit().putFloat("size", size).apply()
+                pv.setStyle(size, dark, warm)
+                updateInfo()
+                pv.ensureCount()
+            },
+            toggleTheme = {
+                dark = !dark
+                prefs.edit().putBoolean("dark", dark).apply()
+                applyColors()
+            },
+            toggleAnimation = {
+                animOn = !animOn
+                prefs.edit().putBoolean("anim", animOn).apply()
+                pv.animEnabled = animOn
+                animOn
+            },
+            contents = ::openToc,
+            marks = ::openMarks,
+            addMark = ::addMark,
+            setBrightness = { value ->
+                applyBright(value)
+                prefs.edit().putFloat("bright", value).apply()
+            },
+            setWarmth = { value ->
+                warm = value
+                prefs.edit().putFloat("warm", warm).apply()
+                applyColors()
             }
-
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-        val auto = Ui.chip(this, "Авто", chipBg, Color.WHITE)
-        auto.setOnClickListener {
-            applyBright(-1f)
-            prefs.edit().putFloat("bright", -1f).apply()
-        }
-        val lp2 = LinearLayout.LayoutParams(-1, -2)
-        lp2.topMargin = (10 * d).toInt()
-        panel.addView(sliderRow("Яркость", seek, auto, d), lp2)
-
-        val wseek = SeekBar(this)
-        wseek.max = 100
-        wseek.progress = (warm * 100).toInt()
-        wseek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    warm = p / 100f
-                    pv.setColors(dark, warm)
-                    Ui.bars(this@ReaderActivity, pv.bgColor(), dark)
-                    prefs.edit().putFloat("warm", warm).apply()
-                }
-            }
-
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-        val lp4 = LinearLayout.LayoutParams(-1, -2)
-        lp4.topMargin = (4 * d).toInt()
-        panel.addView(sliderRow("Тепло", wseek, null, d), lp4)
-
-        info = TextView(this)
-        info.textSize = 13f
-        info.setTextColor(Color.parseColor("#B0B0B5"))
-        info.setLineSpacing(0f, 1.2f)
-        info.setPadding(m, 0, m, 0)
-        val lp3 = LinearLayout.LayoutParams(-1, -2)
-        lp3.topMargin = (12 * d).toInt()
-        panel.addView(info, lp3)
+        )
 
         pv.onCenterTap = {
             if (panel.visibility == View.GONE) {
-                tick()
                 updateInfo()
                 pv.ensureCount()
                 panel.visibility = View.VISIBLE
@@ -252,53 +163,74 @@ class ReaderActivity : Activity() {
         setContentView(root)
     }
 
+    private fun applyColors() {
+        pv.setColors(dark, warm)
+        Ui.bars(this, pv.bgColor(), dark)
+    }
+
     private fun hidePanel() {
         panel.visibility = View.GONE
     }
 
     private fun openToc() {
-        val heads = Toc.build(lines)
-        NavUi.showToc(this, Ui.Pal(dark), heads, pv.currentPara()) { p ->
+        contents?.let { showToc(it); return }
+        if (contentsLoader != null) return
+        contentsLoader = Thread {
+            val heads = Toc.build(lines)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                contentsLoader = null
+                contents = heads
+                if (resumed) showToc(heads)
+            }
+        }.also { it.start() }
+    }
+
+    private fun showToc(heads: List<Head>) {
+        NavUi.showToc(this, Ui.Pal(this, dark), heads, pv.currentPara()) { p ->
             pv.goTo(p, 0)
             hidePanel()
         }
     }
 
     private fun markMeta(m: Mark): String {
-        val pg = pv.pageOf(m.p, m.o)
+        val position = lines.toDisplay(ReadingPosition(m.p, m.o))
+        val pg = pv.pageOf(position.paragraph, position.offset)
         val pi = pv.pageInfo()
         val pct = if (pg > 0 && pi != null && pi[1] > 1) ((pg - 1) * 100 / (pi[1] - 1)).coerceIn(0, 100)
-        else m.p * 100 / maxOf(1, lines.size)
-        return (if (pg > 0) "стр. $pg · " else "") + "$pct%"
+        else (position.paragraph * 100L / maxOf(1, lines.size)).toInt()
+        return if (pg > 0) getString(R.string.mark_position, pg, pct) else getString(R.string.progress_percent, pct)
     }
 
     private fun openMarks() {
         pv.ensureCount()
         val list = Marks.load(prefs, id)
-        NavUi.showMarks(this, Ui.Pal(dark), list, { markMeta(it) }, { m ->
-            pv.goTo(m.p, m.o)
+        NavUi.showMarks(this, Ui.Pal(this, dark), list, { markMeta(it) }, { m ->
+            val position = lines.toDisplay(ReadingPosition(m.p, m.o))
+            pv.goTo(position.paragraph, position.offset)
             hidePanel()
         }, { Marks.save(prefs, id, it) })
     }
 
     private fun addMark() {
-        val p = pv.savedPara()
-        val o = pv.savedOffset()
+        val display = ReadingPosition(pv.savedPara(), pv.savedOffset())
+        val (p, o) = lines.toSaved(display.paragraph, display.offset)
         val list = Marks.load(prefs, id)
         if (list.any { it.p == p && it.o == o }) {
-            Toast.makeText(this, "Закладка на этой странице уже есть", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, R.string.mark_duplicate, Toast.LENGTH_SHORT).show()
             return
         }
         NavUi.askNewMark(this) { name ->
-            val snip = pv.snippetAt(p, o, 90)
+            val snip = pv.snippetAt(display.paragraph, display.offset, 90)
             val cur = Marks.load(prefs, id)
             cur.add(Mark(p, o, name, snip))
             Marks.save(prefs, id, cur)
-            Toast.makeText(this, "Закладка добавлена", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, R.string.mark_added, Toast.LENGTH_SHORT).show()
         }
     }
 
     override fun onKeyDown(code: Int, e: KeyEvent?): Boolean {
+        if (!::pv.isInitialized) return super.onKeyDown(code, e)
         if (code == KeyEvent.KEYCODE_VOLUME_DOWN) { pv.next(); return true }
         if (code == KeyEvent.KEYCODE_VOLUME_UP) { pv.prev(); return true }
         return super.onKeyDown(code, e)
@@ -306,19 +238,23 @@ class ReaderActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        last = SystemClock.elapsedRealtime()
+        resumed = true
+        if (::session.isInitialized) startSession()
     }
 
     override fun onPause() {
-        super.onPause()
-        if (::pv.isInitialized) {
-            tick()
-            last = 0
-            prefs.edit()
-                .putInt("p_$id", pv.savedPara())
-                .putInt("o_$id", pv.savedOffset())
-                .putInt("pct_$id", pv.percent())
-                .apply()
+        resumed = false
+        handler.removeCallbacks(checkpoint)
+        if (::session.isInitialized) {
+            session.pause()
+            saveProgress()
         }
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        loader?.interrupt()
+        contentsLoader?.interrupt()
+        super.onDestroy()
     }
 }

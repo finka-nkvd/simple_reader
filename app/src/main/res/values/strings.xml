@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">simple reader</string>
+    <string name="app_name_test">simple reader (тест)</string>
+    <string name="library_title">Библиотека</string>
+    <string name="library_sort">Сортировка</string>
+    <string name="library_add">+ Книга</string>
+    <string name="library_empty">Нажмите «+ Книга» и выберите файлы: fb2, epub, txt, docx, html</string>
+    <string name="library_delete_question">Удалить «%1$s»?</string>
+    <string name="library_sort_label">Сортировка: %1$s ▾</string>
+    <string name="library_total">Всего прочитано: %1$s</string>
+    <string name="theme_toggle">Тема</string>
+    <string name="delete">Удалить</string>
+    <string name="book_new">Новая</string>
+    <string name="book_progress">%1$d%% · %2$s</string>
+    <string name="book_open_failed">Не удалось открыть книгу</string>
+    <string name="opening_book">Открываю книгу…</string>
+    <string name="file_open_failed">Не удалось открыть файл</string>
+    <string name="file_create_failed">Не удалось создать файл</string>
+    <string name="file_empty">В файле не найден текст</string>
+    <string name="untitled">Без названия</string>
+    <string name="unsupported_format">Формат .%1$s пока не поддерживается</string>
+    <string name="unsupported_archive">Неподдерживаемый архив</string>
+    <string name="epub_missing_opf">В EPUB не найден файл OPF</string>
+    <string name="backup_title">Резервная копия</string>
+    <string name="backup_shortcut">Копия книг</string>
+    <string name="backup_restoring">Восстанавливаю…</string>
+    <string name="backup_saving">Сохраняю копию…</string>
+    <string name="backup_restored">Добавлено книг из копии: %1$d</string>
+    <string name="backup_saved">Копия сохранена</string>
+    <string name="invalid_backup">Это не копия simple reader</string>
+    <string name="operation_error">Ошибка: %1$s</string>
+    <string name="import_limit">Файл превышает лимит импорта или на устройстве недостаточно места.</string>
+    <string name="import_running">Добавляю…</string>
+    <string name="import_result">Добавлено: %1$d из %2$d</string>
+    <string name="import_result_with_error">%1$s\nОшибка: %2$s</string>
+    <string name="minutes_less">меньше минуты</string>
+    <string name="minutes">%1$d мин</string>
+    <string name="hours_minutes">%1$d ч %2$d мин</string>
+    <string name="reader_counting">Считаю страницы…</string>
+    <string name="reader_pages">Страница %1$d из %2$d · осталось %3$d</string>
+    <string name="reader_stats">%1$s\nЭта книга: %2$s  •  Всего: %3$s</string>
+    <string name="smaller_font">A−</string>
+    <string name="larger_font">A+</string>
+    <string name="reader_animation">Анимация</string>
+    <string name="contents">Содержание</string>
+    <string name="contents_empty">В этой книге нет содержания: в файле не найдено заголовков глав.</string>
+    <string name="marks">Закладки</string>
+    <string name="mark">+ Закладка</string>
+    <string name="mark_label">Закладка</string>
+    <string name="mark_duplicate">Закладка на этой странице уже есть</string>
+    <string name="mark_added">Закладка добавлена</string>
+    <string name="mark_deleted">Закладка удалена</string>
+    <string name="mark_add">Добавить</string>
+    <string name="mark_new">Новая закладка</string>
+    <string name="mark_hint">Название (можно оставить пустым)</string>
+    <string name="mark_name">Название закладки</string>
+    <string name="mark_menu">⋮ или долгое нажатие — переименовать, удалить</string>
+    <string name="mark_empty">Закладок пока нет. Нажмите «+ Закладка» на панели, чтобы добавить текущую страницу.</string>
+    <string name="more">⋮</string>
+    <string name="reader_auto">Авто</string>
+    <string name="reader_brightness">Яркость</string>
+    <string name="reader_warmth">Тепло</string>
+    <string name="mark_position">стр. %1$d · %2$d%%</string>
+    <string name="progress_percent">%1$d%%</string>
+    <string-array name="library_sort_options">
+        <item>По названию (А–Я)</item>
+        <item>По автору (А–Я)</item>
+        <item>Сначала новые (по добавлению)</item>
+        <item>Сначала старые (по добавлению)</item>
+        <item>Недавно открытые</item>
+        <item>Давно открытые</item>
+    </string-array>
+    <string-array name="backup_options">
+        <item>Сохранить копию всех книг</item>
+        <item>Восстановить из копии</item>
+    </string-array>
+    <string-array name="mark_options">
+        <item>Переименовать</item>
+        <item>Удалить</item>
+    </string-array>
+</resources>

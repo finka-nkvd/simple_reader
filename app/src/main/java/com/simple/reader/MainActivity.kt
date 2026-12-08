@@ -1,37 +1,39 @@
 package com.simple.reader
 
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
-import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewOutlineProvider
-import android.widget.BaseAdapter
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 
-class MainActivity : Activity() {
-    private var books = mutableListOf<Book>()
-    private lateinit var adapter: BaseAdapter
+import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import java.util.concurrent.Executors
+
+class MainActivity : ComponentActivity() {
+    private var books: List<Book> = emptyList()
+    private lateinit var adapter: LibraryAdapter
     private lateinit var empty: TextView
     private lateinit var total: TextView
     private lateinit var pal: Ui.Pal
     private lateinit var prefs: SharedPreferences
     private lateinit var sortLabel: TextView
-    private val sortNames = arrayOf(
-        "По названию (А–Я)", "По автору (А–Я)",
-        "Сначала новые (по добавлению)", "Сначала старые (по добавлению)",
-        "Недавно открытые", "Давно открытые"
-    )
+    private val sortNames by lazy { resources.getStringArray(R.array.library_sort_options) }
+    private val bookPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::importBooks)
+    private val backupSaver = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
+        it?.let { uri -> manageBackup(uri, restore = false) }
+    }
+    private val backupPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
+        it?.let { uri -> manageBackup(uri, restore = true) }
+    }
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
@@ -52,7 +54,7 @@ class MainActivity : Activity() {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         val title = TextView(this)
-        title.text = "Библиотека"
+        title.setText(R.string.library_title)
         title.textSize = 26f
         title.typeface = Typeface.DEFAULT_BOLD
         title.setTextColor(pal.text)
@@ -68,7 +70,7 @@ class MainActivity : Activity() {
         sortLabel.setOnClickListener {
             val cur = prefs.getInt("sort", 2).coerceIn(0, sortNames.size - 1)
             AlertDialog.Builder(this)
-                .setTitle("Сортировка")
+                .setTitle(R.string.library_sort)
                 .setSingleChoiceItems(sortNames, cur) { dlg, which ->
                     prefs.edit().putInt("sort", which).apply()
                     dlg.dismiss()
@@ -78,18 +80,14 @@ class MainActivity : Activity() {
         }
         head.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        val theme = Ui.chip(this, "Тема", pal.chip, pal.text)
+        val theme = Ui.chip(this, getString(R.string.theme_toggle), pal.chip, pal.text)
         theme.setOnClickListener {
             prefs.edit().putBoolean("dark", !pal.dark).apply()
             recreate()
         }
-        val add = Ui.chip(this, "+ Книга", pal.accent, Color.WHITE)
+        val add = Ui.chip(this, getString(R.string.library_add), pal.accent, Ui.color(this, R.color.on_accent))
         add.setOnClickListener {
-            val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
-            i.addCategory(Intent.CATEGORY_OPENABLE)
-            i.type = "*/*"
-            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            startActivityForResult(i, 1)
+            bookPicker.launch(arrayOf("*/*"))
         }
         head.addView(theme)
         val lpAdd = LinearLayout.LayoutParams(-2, -2)
@@ -102,26 +100,19 @@ class MainActivity : Activity() {
         bar.setPadding(pad, 0, pad, (4 * d).toInt())
         bar.addView(sortLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val bk = TextView(this)
-        bk.text = "Копия книг"
+        bk.setText(R.string.backup_shortcut)
         bk.textSize = 13f
         bk.setTextColor(pal.accent)
         bk.setPadding((12 * d).toInt(), (6 * d).toInt(), 0, (2 * d).toInt())
         bk.setOnClickListener {
             AlertDialog.Builder(this)
-                .setTitle("Резервная копия")
-                .setItems(arrayOf("Сохранить копию всех книг", "Восстановить из копии")) { _, which ->
+                .setTitle(R.string.backup_title)
+                .setItems(R.array.backup_options) { _, which ->
                     if (which == 0) {
-                        val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
-                        i.addCategory(Intent.CATEGORY_OPENABLE)
-                        i.type = "application/zip"
-                        i.putExtra(Intent.EXTRA_TITLE, "simple_reader_" +
-                            java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date()) + ".zip")
-                        startActivityForResult(i, 2)
+                        val date = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+                        backupSaver.launch("simple_reader_$date.zip")
                     } else {
-                        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        i.addCategory(Intent.CATEGORY_OPENABLE)
-                        i.type = "*/*"
-                        startActivityForResult(i, 3)
+                        backupPicker.launch(arrayOf("*/*"))
                     }
                 }
                 .show()
@@ -130,7 +121,7 @@ class MainActivity : Activity() {
         root.addView(bar)
 
         empty = TextView(this)
-        empty.text = "Нажмите «+ Книга» и выберите файлы: fb2, epub, txt, docx, html"
+        empty.setText(R.string.library_empty)
         empty.setTextColor(pal.sub)
         empty.setPadding(pad, pad, pad, pad)
         root.addView(empty)
@@ -142,62 +133,7 @@ class MainActivity : Activity() {
         lv.setSelector(android.R.color.transparent)
         lv.clipToPadding = false
         lv.setPadding(0, 0, 0, pad)
-        adapter = object : BaseAdapter() {
-            override fun getCount() = books.size
-            override fun getItem(i: Int) = books[i]
-            override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, v: View?, p: ViewGroup?): View {
-                val outer = (v as? LinearLayout) ?: LinearLayout(this@MainActivity).also { o ->
-                    o.orientation = LinearLayout.VERTICAL
-                    o.setPadding(pad, (5 * d).toInt(), pad, (5 * d).toInt())
-                    val card = LinearLayout(this@MainActivity)
-                    card.orientation = LinearLayout.HORIZONTAL
-                    card.gravity = Gravity.CENTER_VERTICAL
-                    card.setPadding((12 * d).toInt(), (12 * d).toInt(), (12 * d).toInt(), (12 * d).toInt())
-                    card.background = Ui.round(pal.surface, 16 * d)
-                    val img = ImageView(this@MainActivity)
-                    img.scaleType = ImageView.ScaleType.CENTER_CROP
-                    img.background = Ui.round(pal.chip, 8 * d)
-                    img.outlineProvider = ViewOutlineProvider.BACKGROUND
-                    img.clipToOutline = true
-                    card.addView(img, LinearLayout.LayoutParams((52 * d).toInt(), (78 * d).toInt()))
-                    val tc = LinearLayout(this@MainActivity)
-                    tc.orientation = LinearLayout.VERTICAL
-                    tc.setPadding((14 * d).toInt(), 0, 0, 0)
-                    val t = TextView(this@MainActivity)
-                    t.textSize = 16f
-                    t.typeface = Typeface.DEFAULT_BOLD
-                    t.setTextColor(pal.text)
-                    t.maxLines = 2
-                    t.ellipsize = TextUtils.TruncateAt.END
-                    val a = TextView(this@MainActivity)
-                    a.textSize = 13f
-                    a.setTextColor(pal.sub)
-                    a.maxLines = 1
-                    a.ellipsize = TextUtils.TruncateAt.END
-                    val inf = TextView(this@MainActivity)
-                    inf.textSize = 12f
-                    inf.setTextColor(pal.accent)
-                    inf.setPadding(0, (4 * d).toInt(), 0, 0)
-                    tc.addView(t)
-                    tc.addView(a)
-                    tc.addView(inf)
-                    card.addView(tc, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                    o.addView(card, LinearLayout.LayoutParams(-1, -2))
-                }
-                val b = books[i]
-                val card = outer.getChildAt(0) as LinearLayout
-                val img = card.getChildAt(0) as ImageView
-                img.setImageBitmap(Covers.get(this@MainActivity, b.id))
-                val tc = card.getChildAt(1) as LinearLayout
-                (tc.getChildAt(0) as TextView).text = b.title
-                (tc.getChildAt(1) as TextView).text = b.author
-                val pct = prefs.getInt("pct_" + b.id, -1)
-                (tc.getChildAt(2) as TextView).text =
-                    if (pct < 0) "Новая" else "$pct% · " + Ui.fmt(prefs.getLong("t_" + b.id, 0))
-                return outer
-            }
-        }
+        adapter = LibraryAdapter(this, prefs, pal)
         lv.adapter = adapter
         lv.setOnItemClickListener { _, _, i, _ ->
             val it = Intent(this, ReaderActivity::class.java)
@@ -207,15 +143,15 @@ class MainActivity : Activity() {
         lv.setOnItemLongClickListener { _, _, i, _ ->
             val b = books[i]
             AlertDialog.Builder(this)
-                .setMessage("Удалить «" + b.title + "»?")
-                .setPositiveButton("Удалить") { _, _ ->
+                .setMessage(getString(R.string.library_delete_question, b.title))
+                .setPositiveButton(R.string.delete) { _, _ ->
                     Store.delete(this, b.id)
                     prefs.edit().remove("p_" + b.id).remove("o_" + b.id)
                         .remove("pct_" + b.id).remove("t_" + b.id)
                         .remove("lo_" + b.id).remove("bm_" + b.id).apply()
                     refresh()
                 }
-                .setNegativeButton("Отмена", null)
+                .setNegativeButton(android.R.string.cancel, null)
                 .show()
             true
         }
@@ -228,95 +164,65 @@ class MainActivity : Activity() {
         refresh()
     }
 
-    /** Возвращает отсортированную копию; сами книги и их id не меняются. Книги без даты/автора идут в конце. */
-    private fun sorted(src: MutableList<Book>): MutableList<Book> {
-        val mode = prefs.getInt("sort", 2)
-        val coll = java.text.Collator.getInstance(java.util.Locale("ru"))
-        coll.strength = java.text.Collator.PRIMARY
-        fun key(s: String) = s.trim().trimStart { !it.isLetterOrDigit() }.lowercase()
-        val byTitle = Comparator<Book> { a, b -> coll.compare(key(a.title), key(b.title)) }
-        fun opened(b: Book) = prefs.getLong("lo_" + b.id, 0L)
-        val cmp: Comparator<Book> = when (mode) {
-            0 -> byTitle
-            1 -> Comparator<Book> { a, b ->
-                val ka = key(a.author)
-                val kb = key(b.author)
-                if (ka.isEmpty() != kb.isEmpty()) { if (ka.isEmpty()) 1 else -1 }
-                else if (ka.isEmpty()) 0
-                else coll.compare(ka, kb)
-            }.then(byTitle)
-            2 -> Comparator<Book> { a, b -> b.added.compareTo(a.added) }
-            3 -> Comparator<Book> { a, b -> a.added.compareTo(b.added) }
-            4 -> Comparator<Book> { a, b ->
-                val x = opened(a)
-                val y = opened(b)
-                if ((x == 0L) != (y == 0L)) { if (x == 0L) 1 else -1 } else y.compareTo(x)
-            }
-            else -> Comparator<Book> { a, b ->
-                val x = opened(a)
-                val y = opened(b)
-                if ((x == 0L) != (y == 0L)) { if (x == 0L) 1 else -1 } else x.compareTo(y)
-            }
-        }
-        return src.sortedWith(cmp).toMutableList()
-    }
-
     private fun refresh() {
-        books = sorted(Store.list(this))
-        sortLabel.text = "Сортировка: " + sortNames[prefs.getInt("sort", 2).coerceIn(0, sortNames.size - 1)] + " ▾"
-        adapter.notifyDataSetChanged()
+        books = LibrarySort.sorted(Store.list(this), prefs)
+        sortLabel.text = getString(R.string.library_sort_label, sortNames[prefs.getInt("sort", 2).coerceIn(0, sortNames.size - 1)])
+        adapter.submit(books)
         empty.visibility = if (books.isEmpty()) View.VISIBLE else View.GONE
-        total.text = "Всего прочитано: " + Ui.fmt(prefs.getLong("t_all", 0))
+        total.text = getString(R.string.library_total, Ui.fmt(this, prefs.getLong("t_all", 0)))
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
-        super.onActivityResult(req, res, data)
-        if ((req == 2 || req == 3) && res == RESULT_OK && data?.data != null) {
-            val u = data.data!!
-            Toast.makeText(this, if (req == 2) "Сохраняю копию…" else "Восстанавливаю…", Toast.LENGTH_SHORT).show()
-            Thread {
-                var msg: String
-                try {
-                    msg = if (req == 2) {
-                        Backup.export(this, u)
-                        "Копия сохранена"
-                    } else "Добавлено книг из копии: " + Backup.restore(this, u)
-                } catch (e: Throwable) {
-                    msg = "Ошибка: " + e.javaClass.simpleName + ": " + e.message
+    private fun manageBackup(uri: Uri, restore: Boolean) {
+        Toast.makeText(this, if (restore) R.string.backup_restoring else R.string.backup_saving, Toast.LENGTH_SHORT).show()
+        val context = applicationContext
+        operations.execute {
+            val result = runCatching {
+                if (restore) context.getString(R.string.backup_restored, Backup.restore(context, uri))
+                else {
+                    Backup.export(context, uri)
+                    context.getString(R.string.backup_saved)
                 }
-                runOnUiThread {
-                    AlertDialog.Builder(this).setMessage(msg).setPositiveButton("OK", null).show()
-                    if (req == 3) recreate()
-                }
-            }.start()
-            return
-        }
-        if (req != 1 || res != RESULT_OK || data == null) return
-        val uris = mutableListOf<android.net.Uri>()
-        val clip = data.clipData
-        if (clip != null) {
-            for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
-        } else data.data?.let { uris.add(it) }
-        Toast.makeText(this, "Добавляю…", Toast.LENGTH_SHORT).show()
-        Thread {
-            var ok = 0
-            var err = ""
-            for (u in uris) {
-                val r = Store.import(this, u)
-                if (r == null) ok++ else err = r
             }
             runOnUiThread {
-                refresh()
-                if (err.isEmpty()) {
-                    Toast.makeText(this, "Добавлено: $ok из ${uris.size}", Toast.LENGTH_LONG).show()
-                } else {
-                    AlertDialog.Builder(this)
-                        .setMessage("Добавлено: $ok из ${uris.size}\nОшибка: $err")
-                        .setPositiveButton("OK", null)
-                        .show()
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (restore && result.isSuccess) refresh()
+                val message = result.getOrElse {
+                    val detail = if (it is ImportLimitException) getString(R.string.import_limit)
+                    else it.localizedMessage ?: it.javaClass.simpleName
+                    getString(R.string.operation_error, detail)
                 }
+                AlertDialog.Builder(this).setMessage(message).setPositiveButton(android.R.string.ok) { _, _ ->
+                    if (restore && result.isSuccess && pal.dark != Ui.pal(this).dark) recreate()
+                }.show()
             }
-        }.start()
+        }
+    }
+
+    private fun importBooks(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        Toast.makeText(this, R.string.import_running, Toast.LENGTH_SHORT).show()
+        val context = applicationContext
+        operations.execute {
+            var ok = 0
+            var error: String? = null
+            for (uri in uris) {
+                val result = Store.import(context, uri)
+                if (result == null) ok++ else error = result
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                refresh()
+                val message = getString(R.string.import_result, ok, uris.size)
+                if (error == null) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                else AlertDialog.Builder(this)
+                    .setMessage(getString(R.string.import_result_with_error, message, error))
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show()
+            }
+        }
+    }
+
+    private companion object {
+        val operations = Executors.newSingleThreadExecutor()
     }
 }

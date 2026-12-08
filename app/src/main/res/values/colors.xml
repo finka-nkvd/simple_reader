@@ -1,4 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#121212</color>
+    <color name="library_dark_bg">#0F0F10</color>
+    <color name="library_light_bg">#F4F1EA</color>
+    <color name="library_dark_surface">#1C1C1E</color>
+    <color name="library_light_surface">#FFFFFF</color>
+    <color name="library_dark_text">#E6E6E6</color>
+    <color name="library_light_text">#1E1E1E</color>
+    <color name="library_dark_sub">#8E8E93</color>
+    <color name="library_light_sub">#7A7A7A</color>
+    <color name="library_dark_chip">#2C2C2E</color>
+    <color name="library_light_chip">#E6E2D8</color>
+    <color name="library_dark_accent">#5C8FDC</color>
+    <color name="library_light_accent">#3B6FB6</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="panel_text">#D0D0D5</color>
+    <color name="panel_accent">#4C82D6</color>
+    <color name="panel_chip">#3A3A3C</color>
+    <color name="panel_bg">#F0202022</color>
+    <color name="panel_sub">#B0B0B5</color>
+    <color name="page_shadow">#55000000</color>
+    <color name="page_dark_bg">#121212</color>
+    <color name="page_dark_warm_bg">#1B1610</color>
+    <color name="page_light_bg">#FAF6EE</color>
+    <color name="page_light_warm_bg">#F3E3BC</color>
+    <color name="page_dark_text">#BDBDBD</color>
+    <color name="page_dark_warm_text">#CDB48A</color>
+    <color name="page_light_text">#222222</color>
+    <color name="page_light_warm_text">#3A2E1A</color>
+    <color name="page_dark_footer">#777777</color>
+    <color name="page_dark_warm_footer">#8A7556</color>
+    <color name="page_light_footer">#999999</color>
+    <color name="page_light_warm_footer">#8C7A55</color>
 </resources>

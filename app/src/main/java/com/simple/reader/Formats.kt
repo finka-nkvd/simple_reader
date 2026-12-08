@@ -1,5 +1,6 @@
 package com.simple.reader
 
+import android.content.Context
 import android.net.Uri
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
@@ -7,10 +8,10 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.io.Reader
 import java.io.Writer
-import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
-import java.util.zip.ZipInputStream
+import java.io.FileOutputStream
 
 object Formats {
     private val ws = Regex("\\s+")
@@ -22,25 +23,25 @@ object Formats {
         "h1", "h2", "h3", "h4", "h5", "h6"
     )
 
-    fun baseName(name: String): String {
+    fun baseName(context: Context, name: String): String {
         var n = name
         while (true) {
             val i = n.lastIndexOf('.')
             if (i <= 0 || n.substring(i + 1).lowercase() !in known) break
             n = n.substring(0, i)
         }
-        return if (n.isBlank()) "Без названия" else n
+        return if (n.isBlank()) context.getString(R.string.untitled) else n
     }
 
-    fun convert(f: File, name: String, w: Writer, cov: File): Pair<String, String> {
+    fun convert(context: Context, f: File, name: String, w: Writer, cov: File): Pair<String, String> {
         val ext = name.substringAfterLast('.', "").lowercase()
         val head = ByteArray(4)
         FileInputStream(f).use { it.read(head) }
-        if (head[0] == 0x50.toByte() && head[1] == 0x4B.toByte()) return convertZip(f, w, cov)
+        if (head[0] == 0x50.toByte() && head[1] == 0x4B.toByte()) return convertZip(context, f, w, cov)
         if (head[0] == 0x25.toByte() && head[1] == 0x50.toByte() && head[2] == 0x44.toByte()) {
-            throw IllegalArgumentException("формат pdf пока не поддерживается")
+            throw IllegalArgumentException(context.getString(R.string.unsupported_format, "pdf"))
         }
-        if (ext in unsupported) throw IllegalArgumentException("формат .$ext пока не поддерживается")
+        if (ext in unsupported) throw IllegalArgumentException(context.getString(R.string.unsupported_format, ext))
         val kind = when (ext) {
             "fb2" -> "fb2"
             "html", "htm", "xhtml" -> "html"
@@ -50,8 +51,7 @@ object Formats {
         return when (kind) {
             "fb2" -> FileInputStream(f).use { parseFb2(it, w, cov) }
             "html" -> {
-                val text = FileInputStream(f).use { i -> openReader(i, true).use { it.readText() } }
-                extractHtml(text, w)
+                FileInputStream(f).use { input -> openReader(input, true).use { extractHtml(it, w) } }
                 Pair("", "")
             }
             else -> txt(f, w, kind == "md")
@@ -71,33 +71,37 @@ object Formats {
         }
     }
 
-    private fun zipIn(f: File) =
-        ZipInputStream(BufferedInputStream(FileInputStream(f), 65536), Charsets.ISO_8859_1)
-
     // имена внутри архива читаем как ISO-8859-1 (не падает на любой кодировке),
     // поэтому пути из epub приводим к такому же виду
     private fun iso(s: String) = String(s.toByteArray(Charsets.UTF_8), Charsets.ISO_8859_1)
 
-    private fun convertZip(f: File, w: Writer, cov: File): Pair<String, String> {
+    private fun convertZip(context: Context, f: File, w: Writer, cov: File): Pair<String, String> {
         var container: ByteArray? = null
         val opfs = HashMap<String, ByteArray>()
-        zipIn(f).use { z ->
+        var metadataBytes = 0L
+        var book: Pair<String, String>? = null
+        ArchiveInput.forBook(FileInputStream(f)).use { z ->
             var e = z.nextEntry
             while (e != null) {
                 val nm = e.name
                 val low = nm.lowercase()
-                if (nm == "word/document.xml") return docx(z, w)
-                if (low.endsWith(".fb2")) return parseFb2(z, w, cov)
-                if (nm == "META-INF/container.xml") {
-                    container = z.readBytes()
-                } else if (low.endsWith(".opf")) {
-                    opfs[nm] = z.readBytes()
+                if (book == null) {
+                    when {
+                        nm == "word/document.xml" -> book = docx(z, w)
+                        low.endsWith(".fb2") -> book = parseFb2(z, w, cov)
+                        nm == "META-INF/container.xml" || low.endsWith(".opf") -> {
+                            val bytes = z.readLimited(minOf(MIB, 4 * MIB - metadataBytes))
+                            metadataBytes += bytes.size
+                            if (nm == "META-INF/container.xml") container = bytes else opfs[nm] = bytes
+                        }
+                    }
                 }
                 e = z.nextEntry
             }
         }
-        val c = container ?: throw IllegalArgumentException("неподдерживаемый архив")
-        return epub(f, c, opfs, w, cov)
+        book?.let { return it }
+        val c = container ?: throw IllegalArgumentException(context.getString(R.string.unsupported_archive))
+        return epub(context, f, c, opfs, w, cov)
     }
 
     private val mdRe = Regex("^(#{1,6})\\s+(.*?)\\s*#*$")
@@ -112,18 +116,43 @@ object Formats {
         return chapA.matches(l) || chapB.matches(l) || chapC.matches(l)
     }
 
+    private fun readTextLine(reader: BufferedReader): String? {
+        val line = StringBuilder()
+        while (line.length < 8192) {
+            when (val c = reader.read()) {
+                -1 -> return if (line.isEmpty()) null else line.toString()
+                10 -> return line.toString()
+                13 -> {
+                    reader.mark(1)
+                    if (reader.read() != 10) reader.reset()
+                    return line.toString()
+                }
+                else -> line.append(c.toChar())
+            }
+        }
+        reader.mark(2)
+        var next = reader.read()
+        if (next >= 0 && line.last().isHighSurrogate() && next.toChar().isLowSurrogate()) {
+            line.append(next.toChar())
+            reader.mark(2)
+            next = reader.read()
+        }
+        if (next == 13) {
+            reader.mark(1)
+            if (reader.read() != 10) reader.reset()
+        } else if (next != 10) reader.reset()
+        return line.toString()
+    }
+
     private fun txt(f: File, w: Writer, md: Boolean): Pair<String, String> {
         var blank = 0
         var total = 0
         FileInputStream(f).use { fi ->
             BufferedReader(openReader(fi, false)).use { r ->
-                var line = r.readLine()
-                var k = 0
-                while (line != null && k < 3000) {
+                while (total < 3000) {
+                    val line = readTextLine(r) ?: break
                     total++
                     if (line.isBlank()) blank++
-                    line = r.readLine()
-                    k++
                 }
             }
         }
@@ -140,8 +169,8 @@ object Formats {
         }
         FileInputStream(f).use { fi ->
             BufferedReader(openReader(fi, false)).use { r ->
-                var line = r.readLine()
-                while (line != null) {
+                while (true) {
+                    val line = readTextLine(r) ?: break
                     val mh = if (md) mdRe.find(line.trim()) else null
                     if (mh != null && mh.groupValues[2].isNotBlank()) {
                         flush()
@@ -152,12 +181,12 @@ object Formats {
                         if (line.isBlank()) flush() else {
                             if (sb.isNotEmpty()) sb.append(' ')
                             sb.append(line)
+                            if (sb.length >= 8192) flush()
                         }
                     } else {
                         sb.append(line)
                         flush()
                     }
-                    line = r.readLine()
                 }
                 flush()
             }
@@ -186,7 +215,7 @@ object Formats {
     }
 
     private fun epub(
-        f: File, container: ByteArray, opfs: Map<String, ByteArray>, w: Writer, cov: File
+        context: Context, f: File, container: ByteArray, opfs: Map<String, ByteArray>, w: Writer, cov: File
     ): Pair<String, String> {
         var opfPath = ""
         val cp0 = xml(ByteArrayInputStream(container))
@@ -197,8 +226,8 @@ object Formats {
             }
             ev0 = cp0.next()
         }
-        val opfBytes = opfs[iso(opfPath)] ?: opfs.values.firstOrNull()
-            ?: throw IllegalArgumentException("нет файла opf")
+        val opfBytes = opfs[opfPath] ?: opfs[iso(opfPath)] ?: opfs.values.firstOrNull()
+            ?: throw IllegalArgumentException(context.getString(R.string.epub_missing_opf))
         val dir = opfPath.substringBeforeLast('/', "")
         val manifest = HashMap<String, Array<String>>()
         val spine = ArrayList<String>()
@@ -251,37 +280,47 @@ object Formats {
                 }
             }
         }
-        val coverPath: String? = if (cp != null) iso(resolve(dir, cp)) else null
+        val coverPath = cp?.let { resolve(dir, it) }
+        val encodedCoverPath = coverPath?.let(::iso)
         val order = ArrayList<String>()
         for (idref in spine) {
             val href = manifest[idref]?.get(0) ?: continue
-            order.add(iso(resolve(dir, href)))
+            order.add(resolve(dir, href))
         }
-        val want = order.toHashSet()
-        val texts = HashMap<String, String>()
-        var coverBytes: ByteArray? = null
-        zipIn(f).use { z ->
-            var e = z.nextEntry
-            while (e != null) {
-                val nm = e.name
-                if (nm in want) {
-                    val bytes = z.readBytes()
-                    texts[nm] = openReader(ByteArrayInputStream(bytes), true).use { it.readText() }
-                } else if (coverPath != null && nm == coverPath) {
-                    coverBytes = z.readBytes()
+        val want = HashMap<String, String>()
+        for (path in order) {
+            want[iso(path)] = path
+            want[path] = path
+        }
+        val chapters = HashMap<String, File>()
+        try {
+            ArchiveInput.forBook(FileInputStream(f)).use { z ->
+                var e = z.nextEntry
+                while (e != null) {
+                    val nm = e.name
+                    val path = want[nm]
+                    if (path != null && path !in chapters) {
+                        val parent = checkNotNull(f.parentFile)
+                        val chapter = File.createTempFile("epub_", ".html", parent)
+                        chapters[path] = chapter
+                        BoundedOutput(FileOutputStream(chapter), 64 * MIB, parent).use { z.copyTo(it, 65536) }
+                    } else if (nm == coverPath || nm == encodedCoverPath) {
+                        saveCoverBytes(z.readLimited(8 * MIB), cov)
+                    }
+                    e = z.nextEntry
                 }
-                e = z.nextEntry
             }
-        }
-        coverBytes?.let { saveCoverBytes(it, cov) }
-        for (nm in order) {
-            texts[nm]?.let { extractHtml(it, w) }
+            for (nm in order) {
+                chapters[nm]?.inputStream()?.use { input -> openReader(input, true).use { extractHtml(it, w) } }
+            }
+        } finally {
+            chapters.values.forEach { it.delete() }
         }
         return Pair(title, author)
     }
 
     private fun docx(z: InputStream, w: Writer): Pair<String, String> {
-        val p = xml(z)
+        val p = xml(BoundedInput(z, MAX_XML_BYTES))
         val sb = StringBuilder()
         var inT = false
         var heading = 0
@@ -304,7 +343,10 @@ object Formats {
                     "w:tab", "w:br" -> sb.append(' ')
                 }
             } else if (ev == XmlPullParser.TEXT) {
-                if (inT) sb.append(p.text)
+                if (inT) {
+                    sb.append(p.text)
+                    if (sb.length > 4 * MIB) throw ImportLimitException()
+                }
             } else if (ev == XmlPullParser.END_TAG) {
                 when (p.name) {
                     "w:t" -> inT = false
@@ -350,12 +392,60 @@ object Formats {
         }
     }
 
-    fun extractHtml(s: String, w: Writer) {
+    private fun readTag(input: BufferedReader): String? {
+        input.mark(3)
+        if (input.read() == '!'.code && input.read() == '-'.code && input.read() == '-'.code) {
+            var dashes = 0
+            while (true) {
+                when (input.read()) {
+                    -1 -> return null
+                    '-'.code -> dashes = minOf(dashes + 1, 2)
+                    '>'.code -> if (dashes == 2) return "" else dashes = 0
+                    else -> dashes = 0
+                }
+            }
+        }
+        input.reset()
+        val tag = StringBuilder()
+        var quote = 0
+        var last = 0
+        while (true) {
+            val c = input.read()
+            if (c == -1) return null
+            if (c == '>'.code && quote == 0) break
+            if (c == quote) quote = 0
+            else if (quote == 0 && (c == '"'.code || c == '\''.code)) quote = c
+            if (tag.length < 512) tag.append(c.toChar())
+            if (!c.toChar().isWhitespace()) last = c
+        }
+        if (last == '/'.code && tag.lastOrNull() != '/') tag.append('/')
+        return tag.toString()
+    }
+
+    private fun readEntity(input: BufferedReader): String? {
+        input.mark(10)
+        val entity = StringBuilder()
+        repeat(10) {
+            val c = input.read()
+            if (c == ';'.code) {
+                val value = decodeEntity(entity.toString())
+                if (value != null) return value
+            }
+            if (c < 0 || !c.toChar().isLetterOrDigit() && c != '#'.code) {
+                input.reset()
+                return null
+            }
+            entity.append(c.toChar())
+        }
+        input.reset()
+        return null
+    }
+
+    private fun extractHtml(source: Reader, w: Writer) {
+        val input = BufferedReader(source)
         val sb = StringBuilder()
         var headLv = 0
         var skip = 0
-        var i = 0
-        val n = s.length
         fun flush() {
             val t = ws.replace(sb, " ").trim()
             if (t.isNotEmpty()) {
@@ -365,18 +455,12 @@ object Formats {
             }
             sb.setLength(0)
         }
-        while (i < n) {
-            val ch = s[i]
+        while (true) {
+            val next = input.read()
+            if (next == -1) break
+            val ch = next.toChar()
             if (ch == '<') {
-                if (s.startsWith("<!--", i)) {
-                    val e = s.indexOf("-->", i + 4)
-                    i = if (e < 0) n else e + 3
-                    continue
-                }
-                val e = s.indexOf('>', i + 1)
-                if (e < 0) break
-                var tag = s.substring(i + 1, e)
-                i = e + 1
+                var tag = readTag(input) ?: break
                 if (tag.isEmpty() || tag[0] == '!' || tag[0] == '?') continue
                 val closing = tag[0] == '/'
                 if (closing) tag = tag.substring(1)
@@ -395,23 +479,10 @@ object Formats {
                 }
                 continue
             }
-            if (skip > 0) {
-                i++
-                continue
-            }
-            if (ch == '&') {
-                val e = s.indexOf(';', i + 1)
-                if (e > i + 1 && e <= i + 10) {
-                    val dec = decodeEntity(s.substring(i + 1, e))
-                    if (dec != null) {
-                        sb.append(dec)
-                        i = e + 1
-                        continue
-                    }
-                }
-            }
-            sb.append(ch)
-            i++
+            if (skip > 0) continue
+            val entity = if (ch == '&') readEntity(input) else null
+            if (entity == null) sb.append(ch) else sb.append(entity)
+            if (sb.length >= 8192 && !sb.last().isHighSurrogate()) flush()
         }
         flush()
     }
